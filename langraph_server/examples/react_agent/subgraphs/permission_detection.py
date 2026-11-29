@@ -450,6 +450,7 @@ def make_permission_detection_node(compiled):
             "requirements": [
                 {
                     "permission": req["permission"],
+                    "level": req["level"],
                     "target_kind": req["target_kind"],
                     "target_name": req["target_name"],
                     "target_external_ids": req["target_external_ids"],

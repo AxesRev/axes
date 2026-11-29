@@ -61,6 +61,8 @@ class GrantWay:
     subject_name: str
     subject_external_id: str
     via: str
+    access_type: str = ""
+    """Level of the grant from the edge's extra: object, field, record, system ('' when the app has none)."""
 
 
 def _text(value: Any) -> str:
@@ -82,6 +84,16 @@ def _extra_note(extra: Any) -> str:
         names = ", ".join(_text(field) for field in fields if _text(field))
         return f"field ({names})" if names else "field"
     return access_type
+
+
+def _access_type(extra: Any) -> str:
+    payload = extra
+    if isinstance(extra, str) and extra.strip():
+        try:
+            payload = json.loads(extra)
+        except json.JSONDecodeError:
+            return ""
+    return _text(payload.get("access_type")) if isinstance(payload, dict) else ""
 
 
 def _map_list(value: Any) -> list[dict[str, Any]]:
@@ -107,6 +119,7 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
         target_external_id = _text(row.get("target_external_id"))
         permission = _text(row.get("permission"))
         extra_note = _extra_note(row.get("extra"))
+        access_type = _access_type(row.get("extra"))
         subject_kind = _text(row.get("subject_kind"))
         subject_name = _text(row.get("subject_name"))
         subject_external_id = _text(row.get("subject_external_id"))
@@ -120,6 +133,7 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                 target_external_id=target_external_id,
                 permission=permission,
                 extra_note=extra_note,
+                access_type=access_type,
                 attach=attach,
                 subject_name=subject_name,
                 subject_external_id=subject_external_id,
@@ -138,6 +152,7 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                     target_external_id=target_external_id,
                     permission=permission,
                     extra_note=extra_note,
+                    access_type=access_type,
                     attach="assign permission set group",
                     subject_name=parent_name,
                     subject_external_id=parent_id,
@@ -154,6 +169,7 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                     target_external_id=target_external_id,
                     permission=permission,
                     extra_note=extra_note,
+                    access_type=access_type,
                     attach="add to group",
                     subject_name=group_name,
                     subject_external_id=group_id,
@@ -175,6 +191,7 @@ class GrantRequirement:
     target_name: str
     target_external_ids: list[str]
     permission: str
+    level: str
     ways: list[GrantWay]
 
     def as_state(self) -> dict[str, Any]:
@@ -183,6 +200,7 @@ class GrantRequirement:
             "target_name": self.target_name,
             "target_external_ids": self.target_external_ids,
             "permission": self.permission,
+            "level": self.level,
             "subject_ids": sorted({way.subject_external_id for way in self.ways}),
             "ways": [
                 {
@@ -207,27 +225,39 @@ def build_grant_requirements(
     resources: list[tuple[str, str]],
     permission: str,
 ) -> list[GrantRequirement]:
-    """Split grant ways into the requirements the access needs.
+    """Split grant ways into the requirements the access needs, grouped by target and access level.
 
-    A scope-only request is one requirement. A record request in an app where record access also needs
-    scope access (RECORD_ACCESS_REQUIRES_SCOPE_ACCESS) is one requirement for the scope plus one per record;
-    elsewhere a way on the record or on its scope is enough, so they form one requirement.
+    On the scope, whole-object ways (object or system level) and field-level ways are separate requirements:
+    field access does not replace object access, and both are needed (Salesforce: edit on the Account object
+    AND edit on Account fields). A record request in an app where record access also needs scope access
+    (RECORD_ACCESS_REQUIRES_SCOPE_ACCESS) adds one record-level requirement per record; elsewhere a way on the
+    record or on its scope is enough, so they form one requirement.
     """
 
     def ways_for(target_ids: list[str]) -> list[GrantWay]:
         return [way for way in ways if way.target_external_id in target_ids]
 
+    def scope_requirements() -> list[GrantRequirement]:
+        scope_ways = ways_for([scope_external_id])
+        whole = [way for way in scope_ways if way.access_type != "field"]
+        fields = [way for way in scope_ways if way.access_type == "field"]
+        level = next((way.access_type for way in whole if way.access_type), "object")
+        requirements = [GrantRequirement("scope", scope_name, [scope_external_id], permission, level, whole)]
+        if fields:
+            requirements.append(
+                GrantRequirement("scope", f"{scope_name} fields", [scope_external_id], permission, "field", fields)
+            )
+        return requirements
+
     if not resources:
-        return [GrantRequirement("scope", scope_name, [scope_external_id], permission, ways_for([scope_external_id]))]
+        return scope_requirements()
     if app not in RECORD_ACCESS_REQUIRES_SCOPE_ACCESS:
         targets = [rid for rid, _ in resources] + [scope_external_id]
         name = ", ".join(rname for _, rname in resources)
-        return [GrantRequirement("resource", name, targets, permission, ways_for(targets))]
-    requirements = [
-        GrantRequirement("scope", scope_name, [scope_external_id], permission, ways_for([scope_external_id]))
-    ]
+        return [GrantRequirement("resource", name, targets, permission, "record", ways_for(targets))]
+    requirements = scope_requirements()
     for rid, rname in resources:
-        requirements.append(GrantRequirement("resource", rname, [rid], permission, ways_for([rid])))
+        requirements.append(GrantRequirement("resource", rname, [rid], permission, "record", ways_for([rid])))
     return requirements
 
 
@@ -237,9 +267,9 @@ def held_subject_ids(user_contexts: list[Any]) -> set[str]:
 
 
 def _requirement_label(req: dict[str, Any]) -> str:
-    level = "scope level" if req["target_kind"] == "scope" else "record level"
+    level = req.get("level") or ("scope" if req["target_kind"] == "scope" else "record")
     ids = ", ".join(req["target_external_ids"])
-    return f"{req['permission']} on {req['target_kind']} {req['target_name']} ({ids}), {level}"
+    return f"{req['permission']} on {req['target_kind']} {req['target_name']} ({ids}), {level} level"
 
 
 def _format_way(way: dict[str, Any], held: set[str]) -> str:
