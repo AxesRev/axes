@@ -287,7 +287,8 @@ resource "aws_apigatewayv2_stage" "default" {
 data "aws_region" "current" {}
 
 resource "terraform_data" "slack_manifest" {
-  input = {
+  # Provisioners only run on create, so any change here must replace the resource to re-push the manifest.
+  triggers_replace = {
     server_url       = aws_apigatewayv2_api.this.api_endpoint
     integrations_url = var.integrations_public_url
     mcp_url          = var.mcp_public_url
