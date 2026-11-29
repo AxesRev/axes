@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+from collections import OrderedDict
 from typing import Any, Literal
 
 from langchain_core.tools import StructuredTool
+from langgraph.config import get_config
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 from simple_salesforce import Salesforce
@@ -186,9 +189,34 @@ def _salesforce_api_call(sf: Salesforce, payload: SalesforceApiCall) -> str:
     )
 
 
+_MAX_CACHED_RUNS = 16
+
+_run_clients: OrderedDict[tuple[str, str], Salesforce] = OrderedDict()
+"""(run_id, integration username) -> logged-in client. Tools are rebuilt before every agent step and a JWT
+login costs ~1s, so one agent run logs in once and reuses the client; the next run logs in again."""
+
+
+def _current_run_id() -> str:
+    try:
+        return str(get_config().get("configurable", {}).get("run_id") or "")
+    except RuntimeError:  # called outside a graph run
+        return ""
+
+
 async def _salesforce_client(runtime: Runtime[Context]) -> Salesforce:
     integration_username = await resolve_salesforce_integration_username(tenant_id=runtime.context.tenant_id)
-    return make_salesforce_client(username=integration_username)
+    run_id = _current_run_id()
+    key = (run_id, integration_username)
+    if run_id and key in _run_clients:
+        return _run_clients[key]
+    # The login is blocking HTTP: keep it off the event loop.
+    sf = await asyncio.to_thread(make_salesforce_client, username=integration_username)
+    if run_id:
+        _run_clients[key] = sf
+        while len(_run_clients) > _MAX_CACHED_RUNS:
+            _run_clients.popitem(last=False)
+    logger.info("salesforce_client_login run_id=%s", run_id or "(none)")
+    return sf
 
 
 def _args_schema(*, allow_write: bool) -> type[SalesforceApiCall]:
