@@ -61,6 +61,11 @@ variable "integrations_public_url" {
   type        = string
 }
 
+variable "mcp_public_url" {
+  description = "Public HTTPS URL of the MCP server. Its /auth/callback is added to the Slack app redirect URLs for Sign in with Slack."
+  type        = string
+}
+
 variable "manifest_path" {
   description = "Repo path to slack_manifest.json. Used to re-run deploy when the file changes."
   type        = string

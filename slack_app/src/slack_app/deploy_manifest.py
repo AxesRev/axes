@@ -44,14 +44,20 @@ def _apply_server_url(
     manifest: dict[str, Any],
     server_url: str,
     oauth_url: str,
+    mcp_url: str = "",
 ) -> dict[str, Any]:
-    """Replace placeholder URLs with Slack events host and integrations OAuth host."""
+    """Replace placeholder URLs with Slack events host, integrations OAuth host and MCP login callback."""
     server_url = server_url.rstrip("/")
     oauth_url = oauth_url.rstrip("/")
+    mcp_url = mcp_url.rstrip("/")
     updated = deepcopy(manifest)
 
     oauth_config = updated.setdefault("oauth_config", {})
-    oauth_config["redirect_urls"] = [f"{oauth_url}/app_integrations/slack/callback"]
+    redirect_urls = [f"{oauth_url}/app_integrations/slack/callback"]
+    if mcp_url:
+        # Sign in with Slack for MCP clients (FastMCP OAuth proxy callback).
+        redirect_urls.append(f"{mcp_url}/auth/callback")
+    oauth_config["redirect_urls"] = redirect_urls
 
     for command in updated.get("features", {}).get("slash_commands", []):
         command["url"] = f"{server_url}/slack/commands"
@@ -192,6 +198,7 @@ def _update_manifest(access_token: str, app_id: str, manifest: dict[str, Any]) -
 def deploy_manifest() -> None:
     server_url = _required_env("SERVER_URL")
     oauth_url = os.environ.get("INTEGRATIONS_PUBLIC_URL", "").strip() or server_url
+    mcp_url = os.environ.get("MCP_PUBLIC_URL", "").strip()
     ssm_name = _required_env("SSM_SECRETS_PARAMETER")
     region = os.environ.get("AWS_REGION", "").strip() or os.environ.get("AWS_DEFAULT_REGION", "").strip()
     if not region:
@@ -207,7 +214,7 @@ def deploy_manifest() -> None:
         raise ValueError("SLACK_APP_CONFIG_REFRESH_TOKEN is missing from SSM")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest = _apply_server_url(manifest, server_url, oauth_url)
+    manifest = _apply_server_url(manifest, server_url, oauth_url, mcp_url)
     _wait_ready(server_url)
 
     access_token, new_refresh = _rotate_config_token(refresh_token)

@@ -47,6 +47,15 @@ dependency "integrations" {
   mock_outputs_allowed_terraform_commands = ["validate", "plan", "destroy"]
 }
 
+dependency "mcp_server" {
+  config_path = "../mcp-server"
+
+  mock_outputs = {
+    invoke_url = "https://mcp.example.execute-api.eu-west-1.amazonaws.com"
+  }
+  mock_outputs_allowed_terraform_commands = ["validate", "plan", "destroy"]
+}
+
 dependency "generated" {
   config_path = "../generated"
 
@@ -95,6 +104,7 @@ inputs = {
   ssm_generated_parameter = dependency.generated.outputs.parameter_name
 
   integrations_public_url = dependency.integrations.outputs.invoke_url
+  mcp_public_url          = dependency.mcp_server.outputs.invoke_url
   manifest_path           = "${get_repo_root()}/slack_app/slack_manifest.json"
   deploy_manifest_script  = "${get_repo_root()}/slack_app/src/slack_app/deploy_manifest.py"
 }

@@ -33,6 +33,10 @@ jobs:
             context: .
             dockerfile: slack_app/Dockerfile
             repository: axes/slack-app
+          - name: mcp-server
+            context: .
+            dockerfile: mcp_server/Dockerfile
+            repository: axes/mcp-server
           - name: billing
             context: .
             dockerfile: billing_service/Dockerfile

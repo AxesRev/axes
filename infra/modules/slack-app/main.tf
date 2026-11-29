@@ -290,6 +290,7 @@ resource "terraform_data" "slack_manifest" {
   input = {
     server_url       = aws_apigatewayv2_api.this.api_endpoint
     integrations_url = var.integrations_public_url
+    mcp_url          = var.mcp_public_url
     manifest_sha     = filesha256(var.manifest_path)
   }
 
@@ -307,6 +308,7 @@ resource "terraform_data" "slack_manifest" {
     environment = {
       SERVER_URL              = aws_apigatewayv2_api.this.api_endpoint
       INTEGRATIONS_PUBLIC_URL = var.integrations_public_url
+      MCP_PUBLIC_URL          = var.mcp_public_url
       SSM_SECRETS_PARAMETER   = var.ssm_secrets_parameter
       AWS_REGION              = data.aws_region.current.region
       MANIFEST_PATH           = var.manifest_path

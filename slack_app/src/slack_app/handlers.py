@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any
 
 from langgraph_sdk import get_client
 
+from common.agent_runs import create_thread_id, find_thread_id, stream_replies
+from common.slack_identity import resolve_slack_requester
 from slack_app.client import fetch_user_email, post_message
 from slack_app.config import slack_settings
 from slack_app.db import session_scope
-from slack_app.replies import slack_replies_from_updates
-from slack_app.store import get_or_create_slack_user_identity_for_team, resolve_github_access
 
 logger = logging.getLogger(__name__)
 
@@ -23,14 +24,7 @@ def _slack_thread_metadata(channel: str, thread_ts: str) -> dict[str, str]:
     return {_SLACK_CHANNEL_META: channel, _SLACK_THREAD_TS_META: thread_ts}
 
 
-async def _find_langgraph_thread_id(client: Any, channel: str, thread_ts: str) -> str | None:
-    threads = await client.threads.search(
-        metadata=_slack_thread_metadata(channel, thread_ts),
-        limit=1,
-    )
-    if not threads:
-        return None
-    return threads[0]["thread_id"]
+_ERROR_REPLY = "Sorry, I encountered an error processing your request. Please try again."
 
 
 async def handle_message_event(event: dict[str, Any], *, team_id: str | None = None) -> None:
@@ -76,31 +70,22 @@ async def handle_message_event(event: dict[str, Any], *, team_id: str | None = N
 
     logger.info("Received message from %s in channel %s: %s", user_id, channel, text)
 
-    access_result = None
-    tenant_id = ""
-    bot_token = None
     async with session_scope() as session:
-        workspace = await get_or_create_slack_user_identity_for_team(
+        resolution = await resolve_slack_requester(
+            session,
             slack_user_id=user_id,
             team_id=resolved_team_id,
-            session=session,
+            integrations_public_url=slack_settings.integrations_public_url,
         )
-        if workspace is not None:
-            access_result = await resolve_github_access(
-                workspace.identity,
-                session,
-                server_url=slack_settings.integrations_public_url,
-            )
-            tenant_id = workspace.identity.tenant_id
-            bot_token = workspace.bot_token
 
-    if access_result is None:
+    if not resolution.workspace_registered:
         logger.info(
             "Ignoring Slack message from unregistered workspace team_id=%s user=%s",
             resolved_team_id,
             user_id,
         )
         return
+    bot_token = resolution.bot_token
     if not bot_token:
         logger.info(
             "Ignoring Slack message without a bot token team_id=%s user=%s",
@@ -110,37 +95,33 @@ async def handle_message_event(event: dict[str, Any], *, team_id: str | None = N
         return
 
     client = get_client(url=slack_settings.LANGGRAPH_API_URL, headers={"X-Slack-User-ID": user_id})
+    thread_metadata = _slack_thread_metadata(channel, reply_thread_ts)
     thread_id: str | None = None
 
     if is_thread_reply:
-        thread_id = await _find_langgraph_thread_id(client, channel, reply_thread_ts)
+        thread_id = await find_thread_id(client, thread_metadata)
         if thread_id is None:
             logger.debug("Ignoring reply in untracked thread %s (channel %s)", reply_thread_ts, channel)
             return
         logger.info("Continuing thread %s for Slack thread %s", thread_id, reply_thread_ts)
 
-    if not access_result.linked:
+    if resolution.requester is None:
         await post_message(
             channel=channel,
             text=(
                 "Before I can act on your behalf, I need to know your GitHub account. "
-                f"Please connect it here: {access_result.connect_url}"
+                f"Please connect it here: {resolution.connect_url}"
             ),
             thread_ts=reply_thread_ts,
             bot_token=bot_token,
         )
         return
 
-    github_user_id = access_result.github_user_id
-    github_email = access_result.github_email
-    github_installation_id = access_result.github_installation_id
     slack_email = await fetch_user_email(user_id, bot_token=bot_token) or ""
+    requester = replace(resolution.requester, email=slack_email)
 
     if thread_id is None:
-        thread = await client.threads.create(
-            metadata=_slack_thread_metadata(channel, reply_thread_ts),
-        )
-        thread_id = thread["thread_id"]
+        thread_id = await create_thread_id(client, {"channel": "slack", **thread_metadata})
         logger.info(
             "Created new LangGraph thread %s for Slack thread %s (user %s)",
             thread_id,
@@ -150,53 +131,18 @@ async def handle_message_event(event: dict[str, Any], *, team_id: str | None = N
 
     try:
         posted_replies = 0
-        run_status: str | None = None
-
-        async for chunk in client.runs.stream(
-            thread_id=thread_id,
-            assistant_id="agent",
-            input={"messages": [{"role": "user", "content": text}]},
-            config={
-                "configurable": {
-                    "slack_user_id": user_id,
-                    "slack_email": slack_email,
-                    "tenant_id": tenant_id,
-                    "github_user_id": github_user_id,
-                    "github_email": github_email,
-                    "github_installation_id": github_installation_id,
-                }
-            },
-            stream_mode=["updates"],
-        ):
-            if chunk.event == "updates":
-                for reply_text in slack_replies_from_updates(chunk.data):
-                    await post_message(
-                        channel=channel,
-                        text=reply_text,
-                        thread_ts=reply_thread_ts,
-                        bot_token=bot_token,
-                    )
-                    posted_replies += 1
-            elif chunk.event == "end":
-                run_status = chunk.data.get("status")
-
-        if posted_replies == 0:
-            logger.warning(
-                "Run produced no Slack replies for user %s (status=%r)",
-                user_id,
-                run_status,
-            )
+        async for reply_text in stream_replies(client, thread_id=thread_id, requester=requester, text=text):
             await post_message(
                 channel=channel,
-                text="Sorry, I encountered an error processing your request. Please try again.",
+                text=reply_text,
                 thread_ts=reply_thread_ts,
                 bot_token=bot_token,
             )
+            posted_replies += 1
+
+        if posted_replies == 0:
+            logger.warning("Run produced no Slack replies for user %s thread %s", user_id, thread_id)
+            await post_message(channel=channel, text=_ERROR_REPLY, thread_ts=reply_thread_ts, bot_token=bot_token)
     except Exception:
         logger.exception("Error invoking LangGraph agent for user %s", user_id)
-        await post_message(
-            channel=channel,
-            text="Sorry, I encountered an error processing your request. Please try again.",
-            thread_ts=reply_thread_ts,
-            bot_token=bot_token,
-        )
+        await post_message(channel=channel, text=_ERROR_REPLY, thread_ts=reply_thread_ts, bot_token=bot_token)

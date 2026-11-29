@@ -14,5 +14,6 @@ inputs = {
     "axes/tenant",
     "axes/integrations",
     "axes/graph-service",
+    "axes/mcp-server",
   ]
 }
