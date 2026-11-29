@@ -67,8 +67,7 @@ Documentation snippets semantically matched to the user's latest message:
 
 ACCESS_EVALUATION_TASK_TEMPLATE = """Should this user be granted this permission to this resource/scope, based on the context you have?
 
-X is the requesting user in the user-context block. The grant target is the detected scope, and the resource
-instance when one is named. Both are given.
+X is the requesting user in the user-context block. The requested access is given below.
 Do not judge whether the detected target is enough, complete, or correct. Do not add permissions, licenses, features, or user settings.
 This is a request for access they do not already have. Do not deny because they lack the binding today, and do not
 require an existing policy or assignment that already grants it.
@@ -78,15 +77,8 @@ Original user request:
 {user_request}
 \"\"\"
 
-Detected target:
-  scope: {scope}
-  requested objects:
-{requested_objects}
-
-Requested permission type:
-  {permission_type}
-
-{grant_requirements}{peer_analysis}Use tools as needed to get additional information about that identity (role, org, related records for its User ID)
+The {requested_access}
+{peer_analysis}Use tools as needed to get additional information about that identity (role, org, related records for its User ID)
 and any guidelines about who should have this access. Do not identify a different user.
 When you are confident, stop calling tools and write a final message: grant or deny this access, and why.
 """
@@ -156,14 +148,7 @@ Original user request:
 {user_request}
 \"\"\"
 
-Detected target:
-  scope: {scope}
-  requested objects:
-{requested_objects}
-
-Approved permission type to grant:
-  {permission_type}
-
+The approved {requested_access}
 Evaluation justification:
 {evaluation_justification}
 

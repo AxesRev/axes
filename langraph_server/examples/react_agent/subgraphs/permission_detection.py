@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import logging
 import os
@@ -18,7 +17,7 @@ from typesafe_sdk import AsyncTypeSafeClient, Noul
 from common.graph_schema import SCOPE_KIND_OBJECT, SCOPE_KIND_SYSTEM_PERMISSION
 from common.permissions import PERMISSION_ENABLED, PERMISSION_TYPES_BY_APP
 from examples.react_agent.context import Context
-from examples.react_agent.grant_ways import build_grant_requirements, fetch_grant_ways, format_grant_requirements
+from examples.react_agent.grant_ways import build_grant_requirements, fetch_grant_ways
 from examples.react_agent.graph_db import read_graph
 from examples.react_agent.graph_schema_prompt import build_graph_schema_block
 from examples.react_agent.jev_tournament import TournamentOption, jev_choice_tournament
@@ -81,14 +80,8 @@ class PermissionDetectionInput:
 
 @dataclass
 class PermissionDetectionOutput:
-    """Detected target and the permission type requested on it."""
+    """The requested access as requirements, each with its target, permission and grant ways."""
 
-    scope: str | None = None
-    scope_external_id: str | None = None
-    specific_resource_requested: bool = False
-    requested_objects: list[ResourceInstanceOption] = field(default_factory=list)
-    permission_type: str | None = None
-    grant_ways: str = ""
     grant_requirements: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -405,12 +398,7 @@ async def load_grant_ways(state: State, runtime: Runtime[Context]) -> dict[str, 
         "load_grant_ways: requirements=%s",
         [(req.target_kind, req.target_name, len(req.ways)) for req in requirements],
     )
-    # Groups include nested-group inheritance, so access through a parent group counts as held.
-    held = {item.external_id for ctx in state.user_contexts for item in [*ctx.groups, *ctx.profiles]}
-    return {
-        "grant_ways": format_grant_requirements(requirements, held),
-        "grant_requirements": [req.as_state() for req in requirements],
-    }
+    return {"grant_requirements": [req.as_state() for req in requirements]}
 
 
 def route_after_select_scope(
@@ -457,21 +445,21 @@ def make_permission_detection_node(compiled):
 
     async def run_permission_detection(state: State, runtime: Runtime[Context]) -> dict[str, Any]:
         result = await compiled.ainvoke(state, context=runtime.context)
-        # Absent when select_resource_instance didn't run (scope-only requests such as a system permission).
-        requested_objects = result.get("requested_objects") or []
+        requirements = result.get("grant_requirements") or []
         payload = {
-            "scope": result.get("scope"),
-            "specific_resource_requested": bool(result.get("specific_resource_requested")),
-            "requested_objects": [dataclasses.asdict(obj) for obj in requested_objects],
-            "permission_type": result.get("permission_type"),
+            "requirements": [
+                {
+                    "permission": req["permission"],
+                    "target_kind": req["target_kind"],
+                    "target_name": req["target_name"],
+                    "target_external_ids": req["target_external_ids"],
+                    "ways": len(req.get("ways") or []),
+                }
+                for req in requirements
+            ]
         }
         return {
-            "scope": payload["scope"],
-            "scope_external_id": result.get("scope_external_id"),
-            "requested_objects": requested_objects,
-            "permission_type": payload["permission_type"],
-            "grant_ways": result.get("grant_ways") or "",
-            "grant_requirements": result.get("grant_requirements") or [],
+            "grant_requirements": requirements,
             "messages": [AIMessage(content=json.dumps(payload, separators=(",", ":")))],
         }
 

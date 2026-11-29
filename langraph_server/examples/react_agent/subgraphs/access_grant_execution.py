@@ -15,18 +15,14 @@ from langgraph.runtime import Runtime
 from examples.react_agent.context import Context
 from examples.react_agent.edges.end import route_model_output
 from examples.react_agent.grant_execution_tools import load_grant_execution_tools
+from examples.react_agent.grant_ways import format_requested_access
 from examples.react_agent.nodes.llm_call import call_model
 from examples.react_agent.nodes.tools import execute_tools
 from examples.react_agent.prompts import (
     ACCESS_GRANT_EXECUTION_BASE_PROMPT,
     ACCESS_GRANT_EXECUTION_TASK_TEMPLATE,
 )
-from examples.react_agent.state import (
-    AccessRequestEvaluation,
-    ResourceInstanceOption,
-    State,
-    format_requested_objects,
-)
+from examples.react_agent.state import AccessRequestEvaluation, State
 from examples.react_agent.user_context_models import UserContextData
 from examples.react_agent.utils import get_message_text
 
@@ -40,15 +36,12 @@ class AccessGrantInput:
     """Parent channels this subgraph may read. Transcript stays private."""
 
     user_request: str = field(default="")
-    permission_type: str | None = field(default=None)
     access_evaluation: AccessRequestEvaluation | None = field(default=None)
     user_contexts: list[UserContextData] = field(default_factory=list)
     selected_apps: list[str] = field(default_factory=list)
     doc_corpus_context: str = field(default="")
     graph_schema: str = field(default="")
-    scope: str | None = field(default=None)
-    requested_objects: list[ResourceInstanceOption] = field(default_factory=list)
-    grant_ways: str = field(default="")
+    grant_requirements: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -74,9 +67,7 @@ def _seed_grant_message(state: State) -> HumanMessage:
     return HumanMessage(
         content=ACCESS_GRANT_EXECUTION_TASK_TEMPLATE.format(
             user_request=state.user_request,
-            scope=state.scope or "(none)",
-            requested_objects=format_requested_objects(state.requested_objects) or "  (none — scope only)",
-            permission_type=state.permission_type or "(none detected — use the grant-ways catalog)",
+            requested_access=format_requested_access(state.grant_requirements),
             evaluation_justification=evaluation.justification,
         )
     )
@@ -86,11 +77,10 @@ async def seed_grant(state: State, runtime: Runtime[Context]) -> dict[str, Any]:
     """Seed the grant execution task from the detected target and evaluation."""
     evaluation = cast(AccessRequestEvaluation, state.access_evaluation)
     logger.info(
-        "seed_grant: type=%s requested_objects=%s should_grant=%s",
-        state.scope,
-        [obj.external_id for obj in state.requested_objects],
-        evaluation.should_grant,
+        "seed_grant: requirements=%s",
+        [(req["permission"], req["target_kind"], req["target_name"]) for req in state.grant_requirements],
     )
+    logger.info("seed_grant: should_grant=%s", evaluation.should_grant)
     return {"messages": [_seed_grant_message(state)]}
 
 

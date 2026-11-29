@@ -35,11 +35,6 @@ class ResourceInstanceOption:
     kind: str
 
 
-def format_requested_objects(objects: list[ResourceInstanceOption]) -> str:
-    """Render the requested resource instances for downstream task prompts."""
-    return "\n".join(f"  - {obj.name} ({obj.app} {obj.kind}, uri: {obj.uri}, id: {obj.external_id})" for obj in objects)
-
-
 class AccessRequestEvaluation(BaseModel):
     """Whether a detected permission request should be granted to the user."""
 
@@ -144,9 +139,6 @@ class State(InputState):
 
     tenant_agent_context: str = field(default="")
     """Editable tenant-specific instructions loaded from PostgreSQL for access evaluation."""
-
-    grant_ways: str = field(default="")
-    """Existing profile/group HAS_PERMISSION paths for the detected type or instance."""
 
     grant_requirements: list[dict[str, Any]] = field(default_factory=list)
     """Parts of the requested access, all needed together: target_kind, target_name, target_external_ids,

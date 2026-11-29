@@ -14,7 +14,7 @@ from langgraph.runtime import Runtime
 
 from examples.react_agent.context import Context
 from examples.react_agent.edges.end import route_model_output
-from examples.react_agent.grant_ways import describe_grant_requirements
+from examples.react_agent.grant_ways import format_requested_access
 from examples.react_agent.nodes.llm_call import call_model
 from examples.react_agent.nodes.tenant_agent_context import load_tenant_agent_context
 from examples.react_agent.nodes.tools import execute_tools
@@ -24,12 +24,7 @@ from examples.react_agent.prompts import (
     ACCESS_EVALUATION_EXTRACTOR_PROMPT,
     ACCESS_EVALUATION_TASK_TEMPLATE,
 )
-from examples.react_agent.state import (
-    AccessRequestEvaluation,
-    ResourceInstanceOption,
-    State,
-    format_requested_objects,
-)
+from examples.react_agent.state import AccessRequestEvaluation, State
 from examples.react_agent.user_context_models import UserContextData
 from examples.react_agent.utils import load_chat_model
 
@@ -41,13 +36,10 @@ class AccessEvaluationInput:
     """Parent channels this subgraph may read. Transcript stays private."""
 
     user_request: str = field(default="")
-    permission_type: str | None = field(default=None)
     user_contexts: list[UserContextData] = field(default_factory=list)
     selected_apps: list[str] = field(default_factory=list)
     doc_corpus_context: str = field(default="")
     graph_schema: str = field(default="")
-    scope: str | None = field(default=None)
-    requested_objects: list[ResourceInstanceOption] = field(default_factory=list)
     grant_requirements: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -63,10 +55,7 @@ def _seed_evaluation_message(state: State) -> HumanMessage:
     return HumanMessage(
         content=ACCESS_EVALUATION_TASK_TEMPLATE.format(
             user_request=state.user_request,
-            scope=state.scope or "(none)",
-            requested_objects=format_requested_objects(state.requested_objects) or "  (none — evaluate the scope)",
-            permission_type=state.permission_type or "(none detected — evaluate the resource/scope)",
-            grant_requirements=describe_grant_requirements(state.grant_requirements),
+            requested_access=format_requested_access(state.grant_requirements),
             peer_analysis=build_peer_analysis_block(state.peer_analysis, state.peer_teams_checked),
         )
     )
@@ -78,7 +67,7 @@ async def load_peer_analysis(state: State, runtime: Runtime[Context]) -> dict[st
         tenant_id=runtime.context.tenant_id,
         user_contexts=state.user_contexts,
         requirements=state.grant_requirements,
-        permission=state.permission_type,
+        permission=state.grant_requirements[0]["permission"] if state.grant_requirements else None,
     )
     return {"peer_analysis": stats, "peer_teams_checked": teams_checked}
 
@@ -86,10 +75,8 @@ async def load_peer_analysis(state: State, runtime: Runtime[Context]) -> dict[st
 async def seed_evaluation(state: State, runtime: Runtime[Context]) -> dict[str, Any]:
     """Seed the evaluation task from the detected target and original user request."""
     logger.info(
-        "seed_evaluation: type=%s requested_objects=%s permission_type=%s",
-        state.scope,
-        [obj.external_id for obj in state.requested_objects],
-        state.permission_type,
+        "seed_evaluation: requirements=%s",
+        [(req["permission"], req["target_kind"], req["target_name"]) for req in state.grant_requirements],
     )
     return {"messages": [_seed_evaluation_message(state)]}
 
