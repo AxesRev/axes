@@ -7,8 +7,6 @@ graph only ever sees ``Requester.run_config()``, so every channel looks the same
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -179,12 +177,6 @@ async def start_run(client: LangGraphClient, *, thread_id: str, requester: Reque
     return await client.runs.create(
         thread_id, AGENT_ASSISTANT_ID, input=_run_input(text), config=requester.run_config()
     )
-
-
-async def wait_for_run(client: LangGraphClient, run: Run, *, timeout_seconds: float) -> None:
-    """Wait up to ``timeout_seconds`` for the run to finish; the run itself keeps going after that."""
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(client.runs.join(run["thread_id"], run["run_id"]), timeout=timeout_seconds)
 
 
 async def latest_run(client: LangGraphClient, thread_id: str) -> Run | None:

@@ -1,11 +1,8 @@
 """MCP channel adapter: the Slack access-request agent, exposed as MCP tools.
 
 It resolves the signed-in Slack user into a ``Requester`` and runs the same LangGraph
-``agent`` the Slack bot runs; the replies come back as the tool result.
-
-API Gateway cuts requests at 30 seconds, so a tool call waits at most ``_RUN_WAIT_SECONDS``
-for the run. A longer run is reported as ``running`` and read later with
-``get_access_request_status``.
+``agent`` the Slack bot runs. Neither tool waits for the run: ``request_access`` starts it,
+``get_access_request_status`` reads where it stands, so every call is a few quick requests.
 """
 
 from __future__ import annotations
@@ -34,12 +31,10 @@ from common.agent_runs import (
     latest_run,
     outcome_from_replies,
     start_run,
-    wait_for_run,
 )
 from common.slack_identity import GithubLinkRequired, resolve_slack_requester
 
 _CHANNEL = "mcp"
-_RUN_WAIT_SECONDS = 20.0
 
 
 class AccessRequestResult(BaseModel):
@@ -202,8 +197,7 @@ async def request_access(
         if running is not None and running["status"] not in TERMINAL_RUN_STATUSES:
             return await _result(client, thread_id)
 
-    run = await start_run(client, thread_id=thread_id, requester=requester, text=request)
-    await wait_for_run(client, run, timeout_seconds=_RUN_WAIT_SECONDS)
+    await start_run(client, thread_id=thread_id, requester=requester, text=request)
     return await _result(client, thread_id)
 
 
@@ -211,11 +205,8 @@ async def request_access(
 async def get_access_request_status(
     request_id: Annotated[str, Field(description="request_id returned by request_access.")],
 ) -> AccessRequestResult:
-    """Get the status and result of an access request; waits up to 20 seconds for a running one to finish."""
+    """Get the status and result of an access request. While it is 'running', call again in a few seconds."""
     slack_user_id = _signed_in_claims()["slack_user_id"]
     client = _langgraph(slack_user_id)
     thread_id = await _owned_thread_id(client, request_id, slack_user_id)
-    run = await latest_run(client, thread_id)
-    if run is not None and run["status"] not in TERMINAL_RUN_STATUSES:
-        await wait_for_run(client, run, timeout_seconds=_RUN_WAIT_SECONDS)
     return await _result(client, thread_id)
