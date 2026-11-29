@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
-from slack_bolt.async_app import AsyncApp
+from slack_bolt.async_app import AsyncApp, AsyncBoltContext
 from slack_bolt.authorization import AuthorizeResult
 
 from slack_app.config import slack_settings
@@ -47,13 +48,11 @@ bolt_app = AsyncApp(
 
 
 @bolt_app.event("message")
-async def on_message(event: dict, body: dict, logger: logging.Logger) -> None:  # type: ignore[override]
+async def on_message(event: dict[str, Any], context: AsyncBoltContext) -> None:
     if event.get("subtype") is not None:
         return
-    team_id = body.get("team_id")
-    if not isinstance(team_id, str):
-        team_id = event.get("team") if isinstance(event.get("team"), str) else None
-    asyncio.create_task(handle_message_event(event, team_id=team_id))
+    assert context.team_id and context.bot_token, "authorize() only lets installed workspaces through"
+    asyncio.create_task(handle_message_event(event, team_id=context.team_id, bot_token=context.bot_token))
 
 
 @bolt_app.command("/axes")
