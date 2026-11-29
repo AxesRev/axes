@@ -18,7 +18,7 @@ from typesafe_sdk import AsyncTypeSafeClient, Noul
 from common.graph_schema import SCOPE_KIND_OBJECT, SCOPE_KIND_SYSTEM_PERMISSION
 from common.permissions import PERMISSION_ENABLED, PERMISSION_TYPES_BY_APP
 from examples.react_agent.context import Context
-from examples.react_agent.grant_ways import fetch_grant_ways, format_grant_ways, grant_way_subject_ids
+from examples.react_agent.grant_ways import build_grant_requirements, fetch_grant_ways, format_grant_requirements
 from examples.react_agent.graph_db import read_graph
 from examples.react_agent.graph_schema_prompt import build_graph_schema_block
 from examples.react_agent.jev_tournament import TournamentOption, jev_choice_tournament
@@ -89,7 +89,7 @@ class PermissionDetectionOutput:
     requested_objects: list[ResourceInstanceOption] = field(default_factory=list)
     permission_type: str | None = None
     grant_ways: str = ""
-    grant_way_subject_ids: list[str] = field(default_factory=list)
+    grant_requirements: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _jev_api_key() -> str:
@@ -392,11 +392,24 @@ async def load_grant_ways(state: State, runtime: Runtime[Context]) -> dict[str, 
         state.permission_type,
         len(ways),
     )
+    scope = _selected_scope(state)
+    requirements = build_grant_requirements(
+        ways,
+        app=scope.app if scope else "",
+        scope_external_id=state.scope_external_id or "",
+        scope_name=state.scope or "",
+        resources=[(obj.external_id, obj.name) for obj in state.requested_objects],
+        permission=state.permission_type or "",
+    )
+    logger.info(
+        "load_grant_ways: requirements=%s",
+        [(req.target_kind, req.target_name, len(req.ways)) for req in requirements],
+    )
     # Groups include nested-group inheritance, so access through a parent group counts as held.
     held = {item.external_id for ctx in state.user_contexts for item in [*ctx.groups, *ctx.profiles]}
     return {
-        "grant_ways": format_grant_ways(ways, held),
-        "grant_way_subject_ids": grant_way_subject_ids(ways),
+        "grant_ways": format_grant_requirements(requirements, held),
+        "grant_requirements": [req.as_state() for req in requirements],
     }
 
 
@@ -458,7 +471,7 @@ def make_permission_detection_node(compiled):
             "requested_objects": requested_objects,
             "permission_type": payload["permission_type"],
             "grant_ways": result.get("grant_ways") or "",
-            "grant_way_subject_ids": result.get("grant_way_subject_ids") or [],
+            "grant_requirements": result.get("grant_requirements") or [],
             "messages": [AIMessage(content=json.dumps(payload, separators=(",", ":")))],
         }
 

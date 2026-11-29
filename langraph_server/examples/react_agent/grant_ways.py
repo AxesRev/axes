@@ -198,6 +198,111 @@ def format_grant_ways(ways: list[GrantWay], held_subject_ids: set[str] | None = 
     return "\n".join(lines)
 
 
+RECORD_ACCESS_REQUIRES_SCOPE_ACCESS: frozenset[str] = frozenset({"salesforce"})
+"""Apps where access to one record needs access to its scope too (Salesforce: object permission + record share)."""
+
+
+@dataclass(frozen=True, slots=True)
+class GrantRequirement:
+    """One part of the requested access. Every requirement must be met for the access to work."""
+
+    target_kind: str
+    target_name: str
+    target_external_ids: list[str]
+    permission: str
+    ways: list[GrantWay]
+
+    def as_state(self) -> dict[str, Any]:
+        return {
+            "target_kind": self.target_kind,
+            "target_name": self.target_name,
+            "target_external_ids": self.target_external_ids,
+            "permission": self.permission,
+            "subject_ids": sorted({way.subject_external_id for way in self.ways}),
+        }
+
+
+def build_grant_requirements(
+    ways: list[GrantWay],
+    *,
+    app: str,
+    scope_external_id: str,
+    scope_name: str,
+    resources: list[tuple[str, str]],
+    permission: str,
+) -> list[GrantRequirement]:
+    """Split grant ways into the requirements the access needs.
+
+    A scope-only request is one requirement. A record request in an app where record access also needs
+    scope access (RECORD_ACCESS_REQUIRES_SCOPE_ACCESS) is one requirement for the scope plus one per record;
+    elsewhere a way on the record or on its scope is enough, so they form one requirement.
+    """
+
+    def ways_for(target_ids: list[str]) -> list[GrantWay]:
+        return [way for way in ways if way.target_external_id in target_ids]
+
+    if not resources:
+        return [GrantRequirement("scope", scope_name, [scope_external_id], permission, ways_for([scope_external_id]))]
+    if app not in RECORD_ACCESS_REQUIRES_SCOPE_ACCESS:
+        targets = [rid for rid, _ in resources] + [scope_external_id]
+        name = ", ".join(rname for _, rname in resources)
+        return [GrantRequirement("resource", name, targets, permission, ways_for(targets))]
+    requirements = [
+        GrantRequirement("scope", scope_name, [scope_external_id], permission, ways_for([scope_external_id]))
+    ]
+    for rid, rname in resources:
+        requirements.append(GrantRequirement("resource", rname, [rid], permission, ways_for([rid])))
+    return requirements
+
+
+def _format_way(way: GrantWay, held: set[str]) -> str:
+    perm = f"{way.permission} ({way.extra_note})" if way.extra_note else way.permission
+    via = f" [{way.via}]" if way.via else ""
+    already = " [REQUESTER ALREADY HOLDS THIS]" if way.subject_external_id in held else ""
+    return f'    - {way.attach} "{way.subject_name}" ({way.subject_external_id}), {perm}{via}{already}'
+
+
+def _requirement_label(req: GrantRequirement) -> str:
+    level = "scope level" if req.target_kind == "scope" else "record level"
+    return f"{req.permission} on {req.target_kind} {req.target_name} ({', '.join(req.target_external_ids)}), {level}"
+
+
+def format_grant_requirements(requirements: list[GrantRequirement], held_subject_ids: set[str] | None = None) -> str:
+    """Render the grant-ways catalog grouped by requirement, as one unit to grant together."""
+    held = held_subject_ids or set()
+    if not requirements:
+        return ""
+    lines = ["Existing ways to add the requested permission (existing HAS_PERMISSION holders):"]
+    if len(requirements) > 1:
+        lines += [
+            f"This access has {len(requirements)} requirements. They form ONE unit: the access only works when every "
+            "requirement is met. Pick one way for each requirement and apply all of them. If a requirement is already "
+            "met, leave it as is. If any requirement has no acceptable way, the access as a whole cannot be granted.",
+        ]
+    lines.append("Pick the most fitting existing way over creating new grant edges.")
+    for index, req in enumerate(requirements, start=1):
+        met = any(way.subject_external_id in held for way in req.ways)
+        status = " [ALREADY MET: the requester holds one of these ways]" if met else ""
+        prefix = f"Requirement {index} of {len(requirements)}: " if len(requirements) > 1 else "Requirement: "
+        lines.append(f"{prefix}{_requirement_label(req)}{status}")
+        if not req.ways:
+            lines.append("    (no existing way: no profile or group holds this permission on this target)")
+        lines += [_format_way(way, held) for way in req.ways]
+    return "\n".join(lines)
+
+
+def describe_grant_requirements(requirements: list[dict[str, Any]]) -> str:
+    """Short summary for the evaluator: what the access consists of, judged as one unit."""
+    if len(requirements) < 2:
+        return ""
+    parts = "\n".join(f"  - {req['permission']} on {req['target_kind']} {req['target_name']}" for req in requirements)
+    return (
+        "This access consists of several parts that are granted together as ONE unit:\n"
+        f"{parts}\n"
+        "Judge them together: grant all of them or none. Do not approve one part alone.\n\n"
+    )
+
+
 def build_grant_ways_block(catalog: str) -> str:
     stripped = catalog.strip()
     if not stripped:
@@ -234,8 +339,3 @@ async def fetch_grant_ways(
         len(ways),
     )
     return ways
-
-
-def grant_way_subject_ids(ways: list[GrantWay]) -> list[str]:
-    """Distinct profile/group external ids a user can hold to get the permission."""
-    return sorted({way.subject_external_id for way in ways})

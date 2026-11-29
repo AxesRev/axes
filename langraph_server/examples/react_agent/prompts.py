@@ -86,7 +86,7 @@ Detected target:
 Requested permission type:
   {permission_type}
 
-{peer_analysis}Use tools as needed to get additional information about that identity (role, org, related records for its User ID)
+{grant_requirements}{peer_analysis}Use tools as needed to get additional information about that identity (role, org, related records for its User ID)
 and any guidelines about who should have this access. Do not identify a different user.
 When you are confident, stop calling tools and write a final message: grant or deny this access, and why.
 """
@@ -112,11 +112,13 @@ Your job:
   - The grant-ways catalog below is the set of existing ways we can add the requested permission to the
     detected resource or scope (assign an existing profile/permission set, or add the user to an
     existing group that already holds that HAS_PERMISSION edge).
-  - Pick the most fitting of those ways. Do not create a new HAS_PERMISSION edge (new share, new collaborator
+  - The catalog may list several requirements (for example scope-level AND record-level access). They are one unit:
+    meet every requirement, one way each, or report that the access cannot be granted. Never apply only some of them.
+  - Pick the most fitting way for each requirement. Do not create a new HAS_PERMISSION edge (new share, new collaborator
     grant, new permission set, new team permission) when a listed way fits.
   - Create a new grant edge only if none of the listed ways fit the requested access.
-  - If a listed way is marked as already held by the requester (for example a group they belong to directly or
-    through a nested group), they already have this access: make no change and report that they already have it.
+  - A requirement marked ALREADY MET (the requester holds one of its ways, directly or through a nested group) needs
+    no change. If every requirement is already met, make no change and report that they already have this access.
   - The permission type and grant-ways cover the requested access, not necessarily everything required for it to work.
     Documentation may require additional settings, licenses, features, or related permissions. Check the documentation
     for those prerequisites and apply any that are missing for this user.

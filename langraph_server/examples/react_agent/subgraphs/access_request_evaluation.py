@@ -14,6 +14,7 @@ from langgraph.runtime import Runtime
 
 from examples.react_agent.context import Context
 from examples.react_agent.edges.end import route_model_output
+from examples.react_agent.grant_ways import describe_grant_requirements
 from examples.react_agent.nodes.llm_call import call_model
 from examples.react_agent.nodes.tenant_agent_context import load_tenant_agent_context
 from examples.react_agent.nodes.tools import execute_tools
@@ -47,7 +48,7 @@ class AccessEvaluationInput:
     graph_schema: str = field(default="")
     scope: str | None = field(default=None)
     requested_objects: list[ResourceInstanceOption] = field(default_factory=list)
-    grant_way_subject_ids: list[str] = field(default_factory=list)
+    grant_requirements: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -65,6 +66,7 @@ def _seed_evaluation_message(state: State) -> HumanMessage:
             scope=state.scope or "(none)",
             requested_objects=format_requested_objects(state.requested_objects) or "  (none — evaluate the scope)",
             permission_type=state.permission_type or "(none detected — evaluate the resource/scope)",
+            grant_requirements=describe_grant_requirements(state.grant_requirements),
             peer_analysis=build_peer_analysis_block(state.peer_analysis, state.peer_teams_checked),
         )
     )
@@ -75,8 +77,7 @@ async def load_peer_analysis(state: State, runtime: Runtime[Context]) -> dict[st
     stats, teams_checked = await fetch_peer_analysis(
         tenant_id=runtime.context.tenant_id,
         user_contexts=state.user_contexts,
-        subject_ids=state.grant_way_subject_ids,
-        resource_ids=[obj.external_id for obj in state.requested_objects],
+        requirements=state.grant_requirements,
         permission=state.permission_type,
     )
     return {"peer_analysis": stats, "peer_teams_checked": teams_checked}

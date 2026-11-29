@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, Any
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph import add_messages
@@ -148,8 +148,9 @@ class State(InputState):
     grant_ways: str = field(default="")
     """Existing profile/group HAS_PERMISSION paths for the detected type or instance."""
 
-    grant_way_subject_ids: list[str] = field(default_factory=list)
-    """Profile/group external ids from grant_ways; holding any of them confers the permission."""
+    grant_requirements: list[dict[str, Any]] = field(default_factory=list)
+    """Parts of the requested access, all needed together: target_kind, target_name, target_external_ids,
+    permission, and subject_ids (profiles/groups any of which meets that part)."""
 
     peer_analysis: dict[str, str] = field(default_factory=dict)
     """Team name -> "peers with access/peers checked", only for teams passing the peer thresholds."""

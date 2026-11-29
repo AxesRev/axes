@@ -42,14 +42,21 @@ OPTIONAL MATCH (peer)-[:ASSIGNED_PROFILE]->(p:Profile)
 WHERE p.external_id IN $subject_ids
 OPTIONAL MATCH (peer)-[:MEMBER_OF*1..6]->(g:Group)
 WHERE g.external_id IN $subject_ids
-OPTIONAL MATCH (peer)-[d:HAS_PERMISSION]->(r:Resource)
-WHERE r.external_id IN $resource_ids
+OPTIONAL MATCH (peer)-[d:HAS_PERMISSION]->(r)
+WHERE r.external_id IN $target_ids
   AND d.permission = $permission
   AND coalesce(d.effect, 'grant') <> 'mute'
-WITH peer_id, count(p) + count(g) + count(d) AS hits
-WHERE hits > 0
-RETURN DISTINCT peer_id
+WITH peer_id, collect(DISTINCT p.external_id) AS ps, collect(DISTINCT g.external_id) AS gs,
+     collect(DISTINCT r.external_id) AS rs
+RETURN peer_id, ps + gs + rs AS held
 """
+
+
+def peer_meets_requirements(held: set[str], requirements: list[dict[str, Any]]) -> bool:
+    """A peer has the access only when every requirement is met by one of its ways or a direct grant."""
+    return bool(requirements) and all(
+        held & {*req.get("subject_ids", []), *req.get("target_external_ids", [])} for req in requirements
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,8 +120,7 @@ async def _peer_analysis_for_user(
     *,
     tenant_id: str,
     user: UserContextData,
-    subject_ids: list[str],
-    resource_ids: list[str],
+    requirements: list[dict[str, Any]],
     permission: str,
 ) -> tuple[dict[str, str], int]:
     """Passing teams' stats, and how many of the requester's teams were checked."""
@@ -130,12 +136,16 @@ async def _peer_analysis_for_user(
         {
             "app": user.app,
             "peer_ids": sampled,
-            "subject_ids": subject_ids,
-            "resource_ids": resource_ids,
+            "subject_ids": sorted({sid for req in requirements for sid in req.get("subject_ids", [])}),
+            "target_ids": sorted({tid for req in requirements for tid in req.get("target_external_ids", [])}),
             "permission": permission,
         },
     )
-    peers_with_access = {str(row.get("peer_id") or "") for row in access_rows}
+    peers_with_access = {
+        str(row.get("peer_id") or "")
+        for row in access_rows
+        if peer_meets_requirements({str(x) for x in row.get("held") or [] if x}, requirements)
+    }
     stats = summarize_teams(teams, peers_with_access)
     logger.info(
         "peer_analysis: app=%s user=%s teams=%s sampled_peers=%s with_access=%s kept=%s",
@@ -153,12 +163,14 @@ async def fetch_peer_analysis(
     *,
     tenant_id: str,
     user_contexts: list[UserContextData],
-    subject_ids: list[str],
-    resource_ids: list[str],
+    requirements: list[dict[str, Any]],
     permission: str | None,
 ) -> tuple[dict[str, str], int]:
-    """Per-team peer coverage of the requested access (teams passing the thresholds), and teams checked."""
-    if not tenant_id.strip() or not permission or not (subject_ids or resource_ids):
+    """Per-team peer coverage of the requested access (teams passing the thresholds), and teams checked.
+
+    With several requirements (scope-level and record-level), a peer counts only when it meets all of them.
+    """
+    if not tenant_id.strip() or not permission or not requirements:
         return {}, 0
     stats: dict[str, str] = {}
     teams_checked = 0
@@ -166,8 +178,7 @@ async def fetch_peer_analysis(
         user_stats, user_teams = await _peer_analysis_for_user(
             tenant_id=tenant_id,
             user=user,
-            subject_ids=subject_ids,
-            resource_ids=resource_ids,
+            requirements=requirements,
             permission=permission,
         )
         teams_checked += user_teams
