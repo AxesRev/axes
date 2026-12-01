@@ -165,7 +165,7 @@ class StreamingService:
         if broker:
             await broker.put(event_id, ("end", {"status": "interrupted"}))
 
-        broker_manager.cleanup_broker(run_id)
+        await broker_manager.cleanup_broker(run_id)
 
     async def signal_run_error(self, run_id: str, error_message: str, error_type: str = "Error"):
         """Signal that a run encountered an error.
@@ -204,7 +204,7 @@ class StreamingService:
             end_event_id = generate_event_id(run_id, counter)
             await broker.put(end_event_id, ("end", {"status": "error"}))
 
-        broker_manager.cleanup_broker(run_id)
+        await broker_manager.cleanup_broker(run_id)
 
     def _extract_event_sequence(self, event_id: str) -> int:
         """Extract numeric sequence from event_id format: {run_id}_event_{sequence}"""
@@ -224,7 +224,8 @@ class StreamingService:
             if last_event_id:
                 last_sent_sequence = self._extract_event_sequence(last_event_id)
 
-            async for sse_event in self._replay_stored_events(run_id, last_event_id):
+            async for sequence, sse_event in self._replay_stored_events(run_id, last_event_id):
+                last_sent_sequence = max(last_sent_sequence, sequence)
                 yield sse_event
 
             # Stream live events if run is still active
@@ -233,15 +234,16 @@ class StreamingService:
 
         except asyncio.CancelledError:
             logger.debug(f"Stream cancelled for run {run_id}")
-            if cancel_on_disconnect:
-                self._cancel_background_task(run_id)
+            if cancel_on_disconnect and not self._cancel_background_task(run_id):
+                # The run may be executing on another replica.
+                asyncio.create_task(broker_manager.publish_cancel(run_id))
             raise
         except Exception as e:
             logger.error(f"Error in stream_run_execution for run {run_id}: {e}")
             yield create_error_event(str(e))
 
-    async def _replay_stored_events(self, run_id: str, last_event_id: str | None) -> AsyncIterator[str]:
-        """Replay stored events"""
+    async def _replay_stored_events(self, run_id: str, last_event_id: str | None) -> AsyncIterator[tuple[int, str]]:
+        """Replay stored events as (sequence, sse) so live streaming can skip what was replayed"""
         if last_event_id:
             stored_events = await event_store.get_events_since(run_id, last_event_id)
         else:
@@ -250,7 +252,7 @@ class StreamingService:
         for ev in stored_events:
             sse_event = self._stored_event_to_sse(run_id, ev)
             if sse_event:
-                yield sse_event
+                yield self._extract_event_sequence(ev.id), sse_event
 
     async def _stream_live_events(self, run: Run, last_sent_sequence: int) -> AsyncIterator[str]:
         """Stream live events from broker"""
@@ -258,7 +260,7 @@ class StreamingService:
         broker = broker_manager.get_or_create_broker(run_id)
 
         # If run finished and broker is done, nothing to stream
-        if run.status in ["success", "error", "interrupted"] and broker.is_finished():
+        if run.status in ["success", "error", "interrupted"] and await broker.is_finished():
             return
 
         # Stream live events
@@ -302,6 +304,11 @@ class StreamingService:
         """Convert a raw event from broker to SSE format"""
         return self.event_converter.convert_raw_to_sse(event_id, raw_event)
 
+    async def _cancel_anywhere(self, run_id: str) -> None:
+        """Cancel the run's task here, or ask the other replicas when this one doesn't hold it."""
+        if not self._cancel_background_task(run_id):
+            await broker_manager.publish_cancel(run_id)
+
     async def interrupt_run(self, run_id: str) -> bool:
         """Interrupt a running execution.
 
@@ -310,7 +317,7 @@ class StreamingService:
         """
         try:
             # Cancel the asyncio task first so it stops processing
-            self._cancel_background_task(run_id)
+            await self._cancel_anywhere(run_id)
             # Signal interruption to broker for any connected clients
             await self.signal_run_error(run_id, "Run was interrupted")
             return True
@@ -326,7 +333,7 @@ class StreamingService:
         """
         try:
             # Cancel the asyncio task first so it stops processing
-            self._cancel_background_task(run_id)
+            await self._cancel_anywhere(run_id)
             # Signal cancellation to broker for any connected clients
             await self.signal_run_cancelled(run_id)
             return True
@@ -344,14 +351,14 @@ class StreamingService:
         except Exception as e:
             logger.error(f"Error updating run status for {run_id}: {e}")
 
-    def is_run_streaming(self, run_id: str) -> bool:
+    async def is_run_streaming(self, run_id: str) -> bool:
         """Check if run is currently active (has a broker)"""
         broker = broker_manager.get_broker(run_id)
-        return broker is not None and not broker.is_finished()
+        return broker is not None and not await broker.is_finished()
 
     async def cleanup_run(self, run_id: str):
         """Clean up streaming resources for a run"""
-        broker_manager.cleanup_broker(run_id)
+        await broker_manager.cleanup_broker(run_id)
 
     def _stored_event_to_sse(self, run_id: str, ev) -> str | None:
         """Convert stored event object to SSE string"""

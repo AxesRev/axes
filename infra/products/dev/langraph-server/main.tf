@@ -241,6 +241,160 @@ resource "kubernetes_job_v1" "migrate" {
   ]
 }
 
+# Run broker shared by langraph-server replicas: live run events (Redis Streams) and
+# cross-replica cancels (pub/sub). Ephemeral on purpose: keys expire within an hour and
+# Postgres stays the source of truth for replay, so a restart only drops in-flight streams.
+resource "kubernetes_deployment_v1" "redis" {
+  metadata {
+    name      = "langraph-redis"
+    namespace = kubernetes_namespace_v1.this.metadata[0].name
+    labels = {
+      "app.kubernetes.io/name" = "langraph-redis"
+    }
+  }
+
+  spec {
+    replicas = 1
+
+    strategy {
+      type = "Recreate"
+    }
+
+    selector {
+      match_labels = {
+        "app.kubernetes.io/name" = "langraph-redis"
+      }
+    }
+
+    template {
+      metadata {
+        labels = {
+          "app.kubernetes.io/name" = "langraph-redis"
+        }
+      }
+
+      spec {
+        enable_service_links = false
+
+        container {
+          name  = "redis"
+          image = var.redis_image
+
+          args = [
+            "--save", "",
+            "--appendonly", "no",
+            "--maxmemory", "200mb",
+            "--maxmemory-policy", "volatile-lru",
+          ]
+
+          port {
+            name           = "redis"
+            container_port = 6379
+          }
+
+          volume_mount {
+            name       = "data"
+            mount_path = "/data"
+          }
+
+          resources {
+            requests = {
+              cpu    = "50m"
+              memory = "128Mi"
+            }
+            limits = {
+              cpu    = "500m"
+              memory = "256Mi"
+            }
+          }
+
+          readiness_probe {
+            exec {
+              command = ["redis-cli", "ping"]
+            }
+            initial_delay_seconds = 2
+            period_seconds        = 5
+            timeout_seconds       = 2
+          }
+
+          liveness_probe {
+            tcp_socket {
+              port = 6379
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 2
+            failure_threshold     = 6
+          }
+        }
+
+        volume {
+          name = "data"
+          empty_dir {}
+        }
+      }
+    }
+  }
+}
+
+resource "kubernetes_service_v1" "redis" {
+  metadata {
+    name      = "langraph-redis"
+    namespace = kubernetes_namespace_v1.this.metadata[0].name
+    labels = {
+      "app.kubernetes.io/name" = "langraph-redis"
+    }
+  }
+
+  spec {
+    selector = {
+      "app.kubernetes.io/name" = "langraph-redis"
+    }
+
+    port {
+      name        = "redis"
+      port        = 6379
+      target_port = 6379
+    }
+
+    type = "ClusterIP"
+  }
+}
+
+# Redis runs without auth, so only langraph-server pods may reach it
+# (enforced where the cluster's CNI enforces NetworkPolicy).
+resource "kubernetes_network_policy_v1" "redis" {
+  metadata {
+    name      = "langraph-redis"
+    namespace = kubernetes_namespace_v1.this.metadata[0].name
+  }
+
+  spec {
+    pod_selector {
+      match_labels = {
+        "app.kubernetes.io/name" = "langraph-redis"
+      }
+    }
+
+    policy_types = ["Ingress"]
+
+    ingress {
+      from {
+        pod_selector {
+          match_labels = {
+            "app.kubernetes.io/name" = "langraph-server"
+          }
+        }
+      }
+
+      ports {
+        port     = "6379"
+        protocol = "TCP"
+      }
+    }
+  }
+}
+
 resource "kubernetes_deployment_v1" "this" {
   metadata {
     name      = "langraph-server"
@@ -250,7 +404,7 @@ resource "kubernetes_deployment_v1" "this" {
     }
   }
 
-  depends_on = [kubernetes_job_v1.migrate]
+  depends_on = [kubernetes_job_v1.migrate, kubernetes_deployment_v1.redis]
 
   spec {
     replicas                  = var.replicas
@@ -407,6 +561,11 @@ resource "kubernetes_deployment_v1" "this" {
           env {
             name  = "ARCADEDB_HTTP_URL"
             value = var.arcadedb_http_url
+          }
+
+          env {
+            name  = "REDIS_URL"
+            value = "redis://${kubernetes_service_v1.redis.metadata[0].name}.${kubernetes_namespace_v1.this.metadata[0].name}.svc.cluster.local:6379/0"
           }
 
           env {

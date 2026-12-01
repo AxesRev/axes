@@ -28,6 +28,12 @@ variable "graph_service_image" {
   type        = string
 }
 
+variable "redis_image" {
+  description = "Redis image for the run broker."
+  type        = string
+  default     = "redis:7.4-alpine"
+}
+
 variable "arcadedb_bolt_uri" {
   type    = string
   default = "bolt://arcadedb.arcadedb.svc.cluster.local:7687"

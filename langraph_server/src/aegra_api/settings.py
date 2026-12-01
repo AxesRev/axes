@@ -135,12 +135,21 @@ class DocCorpusSettings(EnvBase):
     DOCS_CHUNK_OVERLAP_CHARS: int = 200
 
 
+class RedisSettings(EnvBase):
+    """Redis run broker. Unset REDIS_URL keeps the in-process broker (single replica only)."""
+
+    REDIS_URL: str | None = None
+    # How long a run's live events and finished flag stay in Redis after the last write.
+    REDIS_EVENT_TTL_SECONDS: int = 3600
+
+
 class Settings:
     def __init__(self) -> None:
         self.app = AppSettings()
         self.db = DatabaseSettings()
         self.pool = PoolSettings()
         self.doc_corpus = DocCorpusSettings()
+        self.redis = RedisSettings()
 
 
 settings = Settings()

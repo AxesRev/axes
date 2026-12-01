@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from aegra_api import __version__
 from aegra_api.core.database import db_manager
+from aegra_api.services.broker import broker_manager
 
 router = APIRouter(tags=["Health"])
 
@@ -19,6 +20,7 @@ class HealthResponse(BaseModel):
     database: str
     langgraph_checkpointer: str
     langgraph_store: str
+    broker: str = "unknown"
 
 
 class InfoResponse(BaseModel):
@@ -86,6 +88,10 @@ async def health_check(_request: Request) -> dict[str, str]:
     except Exception as e:
         health_status["langgraph_store"] = f"error: {str(e)}"
         health_status["status"] = "unhealthy"
+
+    # Run broker: reported only. /health is the liveness probe, and a Redis outage
+    # shouldn't restart pods that can still run graphs.
+    health_status["broker"] = await broker_manager.ping()
 
     if health_status["status"] == "unhealthy":
         raise HTTPException(status_code=503, detail="Service unhealthy")

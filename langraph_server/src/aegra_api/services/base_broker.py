@@ -1,8 +1,16 @@
 """Abstract base classes for the broker system"""
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
+
+# Called with a run_id when another replica asks for that run to be cancelled.
+CancelHandler = Callable[[str], Any]
+
+
+def is_end_event(payload: Any) -> bool:
+    """True for the ("end", {...}) event that closes a run's stream."""
+    return isinstance(payload, tuple) and len(payload) >= 1 and payload[0] == "end"
 
 
 class BaseRunBroker(ABC):
@@ -20,12 +28,12 @@ class BaseRunBroker(ABC):
         raise NotImplementedError("aiter method must be implemented by subclass")
 
     @abstractmethod
-    def mark_finished(self) -> None:
+    async def mark_finished(self) -> None:
         """Mark this broker as finished"""
         pass
 
     @abstractmethod
-    def is_finished(self) -> bool:
+    async def is_finished(self) -> bool:
         """Check if this broker is finished"""
         pass
 
@@ -44,16 +52,28 @@ class BaseBrokerManager(ABC):
         pass
 
     @abstractmethod
-    def cleanup_broker(self, run_id: str) -> None:
+    async def cleanup_broker(self, run_id: str) -> None:
         """Clean up a broker for a run"""
         pass
 
     @abstractmethod
-    async def start_cleanup_task(self) -> None:
-        """Start background cleanup task for old brokers"""
+    async def start(self, on_remote_cancel: CancelHandler) -> None:
+        """Start background tasks (cleanup, cross-replica cancel listener)"""
         pass
 
     @abstractmethod
-    async def stop_cleanup_task(self) -> None:
-        """Stop background cleanup task"""
+    async def stop(self) -> None:
+        """Stop background tasks and release connections"""
         pass
+
+    async def publish_cancel(self, run_id: str) -> None:
+        """Ask every replica to cancel run_id. No-op when there is only this process."""
+        return None
+
+    async def wait_until_finished(self, run_id: str, timeout: float) -> None:
+        """Wait for a run executing on another replica. No-op when there is only this process."""
+        return None
+
+    async def ping(self) -> str:
+        """Short status string for the health endpoint"""
+        return "in_memory"

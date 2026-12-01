@@ -47,8 +47,10 @@ from aegra_api.core.route_merger import (  # noqa: E402
 )
 from aegra_api.middleware import ContentTypeFixMiddleware, StructLogMiddleware  # noqa: E402
 from aegra_api.models.errors import AgentProtocolError, get_error_type  # noqa: E402
+from aegra_api.services.broker import broker_manager  # noqa: E402
 from aegra_api.services.event_store import event_store  # noqa: E402
 from aegra_api.services.langgraph_service import get_langgraph_service  # noqa: E402
+from aegra_api.services.streaming_service import streaming_service  # noqa: E402
 from aegra_api.settings import settings  # noqa: E402
 from aegra_api.utils.setup_logging import setup_logging  # noqa: E402
 
@@ -93,6 +95,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Initialize event store cleanup task
     await event_store.start_cleanup_task()
 
+    # Run broker: in-process, or Redis (shared events + cross-replica cancels) when REDIS_URL is set
+    await broker_manager.start(on_remote_cancel=streaming_service._cancel_background_task)
+
     yield
 
     # Shutdown: Clean up connections and cancel active runs
@@ -102,6 +107,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
     # Stop event store cleanup task
     await event_store.stop_cleanup_task()
+
+    await broker_manager.stop()
 
     await db_manager.close()
 

@@ -551,6 +551,9 @@ async def join_run(
     task = active_runs.get(run_id)
     if task:
         await asyncio.wait({task}, timeout=300.0)
+    else:
+        # The run may be executing on another replica.
+        await broker_manager.wait_until_finished(run_id, timeout=300.0)
 
     # Return final output from database
     run_orm = await session.scalar(select(RunORM).where(RunORM.run_id == run_id))
@@ -1022,7 +1025,7 @@ async def execute_run_async(
         # Note: Error event already sent to broker in inner exception handler
         # Only signal if broker still exists (cleanup not yet called)
         broker = broker_manager.get_broker(run_id)
-        if broker and not broker.is_finished():
+        if broker and not await broker.is_finished():
             error_type = type(e).__name__
             await streaming_service.signal_run_error(run_id, str(e), error_type)
         # Don't re-raise: this runs as a background task (asyncio.create_task),
