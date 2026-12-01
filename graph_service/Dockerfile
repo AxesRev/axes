@@ -1,6 +1,5 @@
 ARG PY_VERSION=3.14
 FROM python:${PY_VERSION}-slim-bookworm AS base
-ARG PY_VERSION
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -11,38 +10,37 @@ WORKDIR /app
 RUN addgroup --system app && adduser --system --ingroup app app
 
 FROM base AS builder
-ARG PY_VERSION
 
-COPY --from=ghcr.io/astral-sh/uv:0.9.26 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.9.26 /uv /usr/local/bin/uv
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libpq-dev \
-    && rm -rf /var/lib/apt/lists/*
+# uv sync installs exactly what uv.lock pins into /opt/venv. No cache in the image layers.
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
 
 WORKDIR /build
 
-COPY graph_service/pyproject.toml ./pyproject.toml
-COPY graph_service/uv.lock ./
-# Only common's metadata here, so editing common's code keeps the cached package install below.
+COPY graph_service/pyproject.toml graph_service/uv.lock ./
+# Only common's metadata here, so editing common's code keeps the cached dependency layer.
 COPY common/pyproject.toml /common/pyproject.toml
 
-RUN uv export --frozen --no-emit-project --no-editable --no-emit-package axes-common --no-dev --format=requirements-txt > requirements.txt && \
-    uv pip install --system --compile-bytecode -r requirements.txt && \
-    rm requirements.txt
+# Third-party dependencies only; the one layer that compiles bytecode for all of them.
+RUN uv sync --locked --no-dev --no-install-project --no-install-package axes-common --compile-bytecode
 
 COPY common /common
-RUN uv pip install --system --compile-bytecode --no-deps /common
+# Adds common as a regular (non-editable) install and compiles just its files.
+RUN uv sync --locked --no-dev --no-install-project --no-editable && \
+    /opt/venv/bin/python -m compileall -q -j 0 "$(/opt/venv/bin/python -c "import importlib.util as u; print(u.find_spec('common').submodule_search_locations[0])")"
 
 FROM base AS final
-ARG PY_VERSION
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /usr/local/lib/python${PY_VERSION}/site-packages/ /usr/local/lib/python${PY_VERSION}/site-packages/
-COPY --from=builder /usr/local/bin/ /usr/local/bin/
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
 
 COPY graph_service/src/integrations ./integrations
 

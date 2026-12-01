@@ -2,9 +2,13 @@
 
 import asyncio
 import sys
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-__version__ = version("aegra-api")
+try:
+    __version__ = version("aegra-api")
+except PackageNotFoundError:
+    # The Docker image runs aegra_api from source on PYTHONPATH without installing it.
+    __version__ = "unknown"
