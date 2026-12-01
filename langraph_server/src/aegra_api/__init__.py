@@ -12,3 +12,5 @@ try:
 except PackageNotFoundError:
     # The Docker image runs aegra_api from source on PYTHONPATH without installing it.
     __version__ = "unknown"
+
+# Code-only change: the image build should reuse the cached dependency layers.
