@@ -8,6 +8,7 @@ from simple_salesforce import Salesforce
 
 from integrations.salesforce.client import make_salesforce_client
 from integrations.salesforce.ingestion.assignments import ingest_assignments
+from integrations.salesforce.ingestion.field_schema import cache_field_schema
 from integrations.salesforce.ingestion.groups import ingest_groups
 from integrations.salesforce.ingestion.org_connection import upsert_connection
 from integrations.salesforce.ingestion.permissions import ingest_permissions
@@ -84,6 +85,9 @@ async def fetch_org(
             known_identity_ids=set(identity_external_ids.values()),
             known_group_ids=set(groups_by_name.values()),
         )
+
+    logger.info("cache_field_schema tenant_id=%s", tenant_id)
+    await cache_field_schema(sf, tenant_id=tenant_id)
 
     logger.info(
         "fetch_complete tenant_id=%s salesforce_org_id=%s username=%s",

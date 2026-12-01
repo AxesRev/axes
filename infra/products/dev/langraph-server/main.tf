@@ -361,7 +361,8 @@ resource "kubernetes_service_v1" "redis" {
   }
 }
 
-# Redis runs without auth, so only langraph-server pods may reach it
+# Redis runs without auth, so only langraph-server pods (and fetch-graph, which writes the
+# Salesforce field lists) may reach it
 # (enforced where the cluster's CNI enforces NetworkPolicy).
 resource "kubernetes_network_policy_v1" "redis" {
   metadata {
@@ -383,6 +384,14 @@ resource "kubernetes_network_policy_v1" "redis" {
         pod_selector {
           match_labels = {
             "app.kubernetes.io/name" = "langraph-server"
+          }
+        }
+      }
+
+      from {
+        pod_selector {
+          match_labels = {
+            "app.kubernetes.io/name" = "fetch-graph"
           }
         }
       }
@@ -690,6 +699,12 @@ resource "kubernetes_cron_job_v1" "fetch_graph" {
               env {
                 name  = "ARCADEDB_HTTP_URL"
                 value = var.arcadedb_http_url
+              }
+
+              # Ingestion caches the org's Salesforce field lists here for the agent.
+              env {
+                name  = "REDIS_URL"
+                value = "redis://${kubernetes_service_v1.redis.metadata[0].name}.${kubernetes_namespace_v1.this.metadata[0].name}.svc.cluster.local:6379/0"
               }
 
               dynamic "env_from" {
