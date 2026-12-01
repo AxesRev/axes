@@ -53,6 +53,8 @@ dependencies = [
     "neo4j>=5.28.0",
     "langchain-neo4j>=0.11.0",
     "redis>=5.2.0",
+    "langchain-openai>=1.0.3",
+    "tiktoken>=0.14.0",
 ]
 
 [project.urls]
@@ -123,5 +125,4 @@ dev = [
     "ty>=0.0.17,<0.1.0",
     "bandit>=1.8.0",
     "pre-commit>=4.0.1",
-    "langchain-openai>=1.0.3",
 ]
