@@ -180,7 +180,7 @@ jobs:
       always()
       && !cancelled()
       && (needs.apply-infra.result == 'success' || needs.apply-infra.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -197,10 +197,6 @@ jobs:
         id: ecr
         if: needs.detect-changes.outputs.langraph_server == 'true'
         uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Set up QEMU
-        if: needs.detect-changes.outputs.langraph_server == 'true'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         if: needs.detect-changes.outputs.langraph_server == 'true'
@@ -248,7 +244,7 @@ jobs:
       always()
       && !cancelled()
       && (needs.apply-infra.result == 'success' || needs.apply-infra.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -265,10 +261,6 @@ jobs:
         id: ecr
         if: needs.detect-changes.outputs.slack_app == 'true'
         uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Set up QEMU
-        if: needs.detect-changes.outputs.slack_app == 'true'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         if: needs.detect-changes.outputs.slack_app == 'true'
@@ -316,7 +308,7 @@ jobs:
       always()
       && !cancelled()
       && (needs.apply-infra.result == 'success' || needs.apply-infra.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -333,10 +325,6 @@ jobs:
         id: ecr
         if: needs.detect-changes.outputs.mcp_server == 'true'
         uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Set up QEMU
-        if: needs.detect-changes.outputs.mcp_server == 'true'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         if: needs.detect-changes.outputs.mcp_server == 'true'
@@ -384,7 +372,7 @@ jobs:
       always()
       && !cancelled()
       && (needs.apply-infra.result == 'success' || needs.apply-infra.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -401,10 +389,6 @@ jobs:
         id: ecr
         if: needs.detect-changes.outputs.billing == 'true'
         uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Set up QEMU
-        if: needs.detect-changes.outputs.billing == 'true'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         if: needs.detect-changes.outputs.billing == 'true'
@@ -452,7 +436,7 @@ jobs:
       always()
       && !cancelled()
       && (needs.apply-infra.result == 'success' || needs.apply-infra.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -469,10 +453,6 @@ jobs:
         id: ecr
         if: needs.detect-changes.outputs.tenant == 'true'
         uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Set up QEMU
-        if: needs.detect-changes.outputs.tenant == 'true'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         if: needs.detect-changes.outputs.tenant == 'true'
@@ -520,7 +500,7 @@ jobs:
       always()
       && !cancelled()
       && (needs.apply-infra.result == 'success' || needs.apply-infra.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -537,10 +517,6 @@ jobs:
         id: ecr
         if: needs.detect-changes.outputs.integrations == 'true'
         uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Set up QEMU
-        if: needs.detect-changes.outputs.integrations == 'true'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         if: needs.detect-changes.outputs.integrations == 'true'
@@ -588,7 +564,7 @@ jobs:
       always()
       && !cancelled()
       && (needs.apply-infra.result == 'success' || needs.apply-infra.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -605,10 +581,6 @@ jobs:
         id: ecr
         if: needs.detect-changes.outputs.graph_service == 'true'
         uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Set up QEMU
-        if: needs.detect-changes.outputs.graph_service == 'true'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         if: needs.detect-changes.outputs.graph_service == 'true'
