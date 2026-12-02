@@ -80,7 +80,7 @@ class Context:
             "description": (
                 "Reasoning effort for OpenAI reasoning-capable models: 'low', 'medium', or 'high'. "
                 "Default is medium. Leave empty to disable. Applies to o-series models "
-                "(openai/o3, openai/o4-mini) and GPT-5-class models (openai/gpt-5.4-mini, etc.) "
+                "(openai/o3, openai/o4-mini) and GPT-5-class and newer models (openai/gpt-6-luna, etc.) "
                 "via the Responses API."
             )
         },

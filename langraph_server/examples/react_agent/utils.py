@@ -23,10 +23,14 @@ def get_message_text(msg: BaseMessage) -> str:
         return "".join(txts).strip()
 
 
+_OPENAI_NON_REASONING_PREFIXES = ("gpt-3.5", "gpt-4", "chatgpt-4")
+"""OpenAI models from before reasoning; they reject reasoning.effort. Every newer model (o-series, gpt-5,
+gpt-6-luna, ...) takes it, so new model names need no change here."""
+
+
 def _supports_openai_reasoning(model: str) -> bool:
     """Return whether this OpenAI model accepts the reasoning.effort parameter."""
-    name = model.lower()
-    return name.startswith(("gpt-5", "o1", "o3", "o4"))
+    return not model.lower().startswith(_OPENAI_NON_REASONING_PREFIXES)
 
 
 def load_chat_model(
