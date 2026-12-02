@@ -3,12 +3,13 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from langchain_core.messages import AIMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.runtime import Runtime
 
 from examples.react_agent.context import Context
 from examples.react_agent.grant_ways import format_grant_requirements, held_subject_ids
 from examples.react_agent.graph_schema_prompt import build_graph_schema_block
-from examples.react_agent.nodes.tools import _get_all_tools
+from examples.react_agent.nodes.tools import OPENAI_STRICT_METADATA, _get_all_tools
 from examples.react_agent.state import State
 from examples.react_agent.tenant_agent_context_prompt import build_tenant_agent_context_block
 from examples.react_agent.user_context_prompt import build_user_context_block
@@ -28,6 +29,14 @@ async def call_model(
     if tools is None:
         tools = await _get_all_tools(runtime)
     logger.info("Node call_model: %d tool(s) available: %s", len(tools), [t.name for t in tools])
+    if runtime.context.model.startswith("openai/"):
+        # Already-converted tools keep their "strict" flag through bind_tools; the rest stay non-strict.
+        tools = [
+            convert_to_openai_tool(tool, strict=True)
+            if (getattr(tool, "metadata", None) or {}).get(OPENAI_STRICT_METADATA)
+            else tool
+            for tool in tools
+        ]
     model = load_chat_model(
         runtime.context.model,
         thinking_budget_tokens=runtime.context.thinking_budget_tokens,

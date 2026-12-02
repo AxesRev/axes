@@ -15,6 +15,11 @@ logger = logging.getLogger(__name__)
 
 TOOLS: list[Any] = [search_docs_by_string]
 
+OPENAI_STRICT_METADATA = "openai_strict"
+"""Tool metadata key: call_model sends such tools to OpenAI models with ``strict: true``, so OpenAI only lets
+the model produce arguments that match the tool's schema. Strict mode needs every property listed as
+required, so a tool's optional arguments must accept null (null meaning "not given")."""
+
 _MAX_TOOL_RESULT_TOKENS = 30_000
 _TOO_LARGE_MESSAGE = "Result was too large, use the tool with more narrow filters"
 

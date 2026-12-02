@@ -54,7 +54,7 @@ from common.salesforce_schema import (
     share_object_names,
 )
 from examples.react_agent.context import Context
-from examples.react_agent.nodes.tools import truncate_tool_text
+from examples.react_agent.nodes.tools import OPENAI_STRICT_METADATA, truncate_tool_text
 from examples.react_agent.salesforce_client import make_salesforce_client
 
 logger = logging.getLogger(__name__)
@@ -201,7 +201,8 @@ def _run_call(sf: Salesforce, schema: dict[str, Any], sobject: str, call: BaseMo
     operation: str = call.operation  # type: ignore[attr-defined]
     record_id: str | None = call.record_id  # type: ignore[attr-defined]
     values_model: BaseModel | None = getattr(call, "values", None)
-    values = values_model.model_dump(exclude_unset=True) if values_model is not None else {}
+    # Strict mode sends every writable field; null means "do not set it".
+    values = values_model.model_dump(exclude_none=True) if values_model is not None else {}
     try:
         if operation != "create" and not record_id:
             raise _ToolInputError(f"{operation} needs record_id.")
@@ -242,17 +243,21 @@ def _value_type(field: dict[str, Any]) -> Any:
 
 
 def _slim_values_schema(schema: dict[str, Any]) -> None:
-    """Keep each value property to its type: no null alternative, no default, no title.
+    """Write each value property as ``{"type": [<type>, "null"]}`` (plus its enum, with null).
 
-    Leaving a field out already means "do not set it", so the nullable wrapper Pydantic adds to optional
-    fields only costs tokens (about 40 per field; User has 161 writable fields).
+    Pydantic writes an optional field as ``anyOf: [<type>, null]`` with a default and a title, about 40
+    tokens per field (User has 161 writable fields); this form says the same in a few tokens, and is what
+    OpenAI strict mode accepts for "may be left empty".
     """
     schema.pop("title", None)
     for name, prop in schema.get("properties", {}).items():
         options = [option for option in prop.get("anyOf", []) if option.get("type") != "null"]
-        schema["properties"][name] = (
-            options[0] if len(options) == 1 else {k: v for k, v in prop.items() if k == "anyOf"}
-        )
+        if len(options) != 1:
+            continue
+        slim = {"type": [options[0]["type"], "null"]}
+        if "enum" in options[0]:
+            slim["enum"] = [*options[0]["enum"], None]
+        schema["properties"][name] = slim
 
 
 _VALUES_CONFIG = ConfigDict(extra="forbid", json_schema_extra=_slim_values_schema)
@@ -316,6 +321,7 @@ def _object_tool(
         name=f"{_TOOL_PREFIX}{sobject}",
         description=f"{verb} Salesforce {sobject} records by id.",
         args_schema=call_model,
+        metadata={OPENAI_STRICT_METADATA: True},
     )
 
 
@@ -392,6 +398,7 @@ def _loader_tool(schema: dict[str, Any], loaded_objects: list[str]) -> Structure
         ),
         args_schema=args_model,
         response_format="content_and_artifact",
+        metadata={OPENAI_STRICT_METADATA: True},
     )
 
 
