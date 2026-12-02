@@ -111,6 +111,8 @@ def test_salesforce_record_share_creates_instance_of_type() -> None:
             subject=GraphSubjectRef(kind="identity", external_id="005000000000001AAA"),
             row_cause="Manual",
             access_level="edit",
+            share_id="02c000000000001AAA",
+            share_object="CampaignShare",
         )
     )
 

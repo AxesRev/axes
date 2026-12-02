@@ -66,6 +66,8 @@ def record_permission_edge_from_share_access(access: NormalizedShareAccess) -> R
             record_id=access.record_id,
             row_cause=access.row_cause,
             access_level=access.access_level,
+            share_id=access.share_id,
+            share_object=access.share_object,
         ),
     )
 
@@ -118,6 +120,7 @@ async def ingest_record_access(
         for share_row in share_rows:
             access = normalize_share_access(
                 share_row,
+                share_object_name=shape.share_object_name,
                 target_sobject=target_sobject,
                 parent_id_field=shape.parent_id_field,
                 access_level_field=shape.access_level_field,

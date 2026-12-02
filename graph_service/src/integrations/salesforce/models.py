@@ -48,6 +48,10 @@ class SalesforceRecordPermissionExtra(BaseModel):
     record_id: str
     row_cause: str
     access_level: str
+    share_id: str | None = None
+    """Id of the Share row (None for ownership)."""
+    share_object: str | None = None
+    """Share table the row is in, e.g. AccountShare (None for ownership)."""
 
 
 def build_object_permission_extra() -> dict[str, object]:
@@ -82,12 +86,16 @@ def build_record_permission_extra(
     record_id: str,
     row_cause: str,
     access_level: str,
+    share_id: str,
+    share_object: str,
 ) -> dict[str, object]:
     """Return serialized extra payload for record-level Share access."""
     return SalesforceRecordPermissionExtra(
         record_id=record_id,
         row_cause=row_cause,
         access_level=access_level,
+        share_id=share_id,
+        share_object=share_object,
     ).model_dump()
 
 

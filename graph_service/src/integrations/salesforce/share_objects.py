@@ -58,6 +58,8 @@ class NormalizedShareAccess:
     subject: GraphSubjectRef
     row_cause: str
     access_level: str
+    share_id: str
+    share_object: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +183,7 @@ def normalize_share_access_level(access_level: object | None) -> str:
 def normalize_share_access(
     row: Mapping[str, Any],
     *,
+    share_object_name: str,
     target_sobject: str,
     parent_id_field: str | None = None,
     access_level_field: str | None = None,
@@ -208,6 +211,8 @@ def normalize_share_access(
         subject=subject,
         row_cause=row_cause,
         access_level=normalize_share_access_level(access_value),
+        share_id=str(row.get("Id") or ""),
+        share_object=share_object_name,
     )
 
 

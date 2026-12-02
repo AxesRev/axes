@@ -289,7 +289,7 @@ async def merge_scopes(
     query = """
     UNWIND $rows AS row
     MERGE (rt:Scope {external_id: row.external_id})
-    SET rt.name = row.name, rt.kind = row.kind
+    SET rt.name = row.name, rt.kind = row.kind, rt.app = row.connection_app
     WITH rt, row
     MATCH (c:AppConnection {app: row.connection_app, external_id: row.connection_external_id})
     MERGE (rt)-[:BELONGS_TO]->(c)
@@ -301,7 +301,7 @@ async def merge_resources(rows: list[ResourceRow], *, batch_size: int = PERMISSI
     query = """
     UNWIND $rows AS row
     MERGE (r:Resource {external_id: row.external_id})
-    SET r.name = row.name, r.uri = row.uri, r.kind = row.kind
+    SET r.name = row.name, r.uri = row.uri, r.kind = row.kind, r.app = row.connection_app
     WITH r, row
     MATCH (c:AppConnection {app: row.connection_app, external_id: row.connection_external_id})
     MERGE (r)-[:BELONGS_TO]->(c)
@@ -431,13 +431,15 @@ async def merge_profile_permissions(
     *,
     batch_size: int = PERMISSION_BATCH_SIZE,
 ) -> None:
+    """One edge per permission and level: a profile holds several flags on one object (read, edit, delete, ...)
+    and object- and field-level access to it, so the edge is keyed on permission and extra, not only its ends."""
     query = """
     UNWIND $rows AS row
     MATCH (profile:Profile {app: row.profile_app, external_id: row.profile_external_id})
     MATCH (profile)-[:BELONGS_TO]->(c:AppConnection)
     MATCH (scope:Scope {external_id: row.resource_external_id})-[:BELONGS_TO]->(c)
-    MERGE (profile)-[hp:HAS_PERMISSION]->(scope)
-    SET hp.permission = row.permission, hp.effect = row.effect, hp.extra = row.extra
+    MERGE (profile)-[hp:HAS_PERMISSION {permission: row.permission, extra: row.extra}]->(scope)
+    SET hp.effect = row.effect
     """
     await _run_batched_query(
         query,
@@ -451,6 +453,8 @@ async def merge_record_permissions(
     *,
     batch_size: int = PERMISSION_BATCH_SIZE,
 ) -> None:
+    """One edge per Share row: a subject can hold several rows on one record (manual share and sharing rule),
+    so the edge is keyed on permission and extra (which carries the share row Id), not only its ends."""
     identity_rows = [row for row in rows if row["subject_kind"] == "identity"]
     group_rows = [row for row in rows if row["subject_kind"] == "group"]
 
@@ -459,8 +463,8 @@ async def merge_record_permissions(
         UNWIND $rows AS row
         MATCH (subject:AppIdentity {app: row.subject_app, external_id: row.subject_external_id})
         MATCH (resource:Resource {external_id: row.resource_external_id})
-        MERGE (subject)-[hp:HAS_PERMISSION]->(resource)
-        SET hp.permission = row.permission, hp.effect = row.effect, hp.extra = row.extra
+        MERGE (subject)-[hp:HAS_PERMISSION {permission: row.permission, extra: row.extra}]->(resource)
+        SET hp.effect = row.effect
         """
         await _run_batched_query(
             identity_query,
@@ -473,8 +477,8 @@ async def merge_record_permissions(
         UNWIND $rows AS row
         MATCH (subject:Group {external_id: row.subject_external_id})
         MATCH (resource:Resource {external_id: row.resource_external_id})
-        MERGE (subject)-[hp:HAS_PERMISSION]->(resource)
-        SET hp.permission = row.permission, hp.effect = row.effect, hp.extra = row.extra
+        MERGE (subject)-[hp:HAS_PERMISSION {permission: row.permission, extra: row.extra}]->(resource)
+        SET hp.effect = row.effect
         """
         await _run_batched_query(
             group_query,

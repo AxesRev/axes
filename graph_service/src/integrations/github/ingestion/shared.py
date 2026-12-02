@@ -193,7 +193,7 @@ async def merge_scopes(
     query = """
     UNWIND $rows AS row
     MERGE (rt:Scope {external_id: row.external_id})
-    SET rt.name = row.name, rt.kind = row.kind
+    SET rt.name = row.name, rt.kind = row.kind, rt.app = row.connection_app
     WITH rt, row
     MATCH (c:AppConnection {app: row.connection_app, external_id: row.connection_external_id})
     MERGE (rt)-[:BELONGS_TO]->(c)
@@ -205,7 +205,7 @@ async def merge_resources(rows: list[ResourceRow], *, batch_size: int = PERMISSI
     query = """
     UNWIND $rows AS row
     MERGE (r:Resource {external_id: row.external_id})
-    SET r.name = row.name, r.uri = row.uri, r.kind = row.kind
+    SET r.name = row.name, r.uri = row.uri, r.kind = row.kind, r.app = row.connection_app
     WITH r, row
     MATCH (c:AppConnection {app: row.connection_app, external_id: row.connection_external_id})
     MERGE (r)-[:BELONGS_TO]->(c)

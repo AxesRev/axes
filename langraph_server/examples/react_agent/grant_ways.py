@@ -104,10 +104,11 @@ def _map_list(value: Any) -> list[dict[str, Any]]:
 
 def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
     ways: list[GrantWay] = []
-    seen: set[tuple[str, str, str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, str, str]] = set()
 
     def add(way: GrantWay) -> None:
-        key = (way.target_external_id, way.permission, way.attach, way.subject_external_id, way.via)
+        # access_type is part of the key: one profile can hold the same permission at object and field level.
+        key = (way.target_external_id, way.permission, way.access_type, way.attach, way.subject_external_id, way.via)
         if not way.subject_name or not way.subject_external_id or key in seen:
             return
         seen.add(key)
