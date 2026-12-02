@@ -87,14 +87,18 @@ async def seed_grant(state: State, runtime: Runtime[Context]) -> dict[str, Any]:
 async def call_grant_model(state: State, runtime: Runtime[Context]) -> dict[str, list[Any]]:
     """Call the LLM with grant-execution tools for the selected apps."""
     grant_runtime = _grant_runtime(runtime)
-    grant_tools = await load_grant_execution_tools(runtime=grant_runtime, selected_apps=state.selected_apps)
+    grant_tools = await load_grant_execution_tools(
+        runtime=grant_runtime, selected_apps=state.selected_apps, messages=state.messages
+    )
     return await call_model(state, grant_runtime, tools=grant_tools)
 
 
 async def run_grant_tools(state: State, runtime: Runtime[Context]) -> dict[str, list[Any]]:
     """Execute grant-execution tools for the selected apps."""
     grant_runtime = _grant_runtime(runtime)
-    grant_tools = await load_grant_execution_tools(runtime=grant_runtime, selected_apps=state.selected_apps)
+    grant_tools = await load_grant_execution_tools(
+        runtime=grant_runtime, selected_apps=state.selected_apps, messages=state.messages
+    )
     return await execute_tools(state, grant_runtime, tools=grant_tools)
 
 

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
+from langchain_core.messages import AnyMessage
 from langgraph.runtime import Runtime
 
 from examples.react_agent.context import Context
@@ -24,6 +25,7 @@ async def _load_github_api_tools(
     *,
     include_read: bool,
     include_write: bool,
+    messages: Sequence[AnyMessage] = (),
 ) -> list[Any]:
     return await build_github_api_tools(runtime, include_read=include_read, include_write=include_write)
 
@@ -33,11 +35,13 @@ async def _load_salesforce_api_tools(
     *,
     include_read: bool,
     include_write: bool,
+    messages: Sequence[AnyMessage] = (),
 ) -> list[Any]:
     return await build_salesforce_rest_tools(
         runtime,
         include_read=include_read,
         include_write=include_write,
+        messages=messages,
     )
 
 
@@ -56,8 +60,12 @@ async def load_app_api_tools(
     include_read: bool,
     include_write: bool,
     include_graph: bool = True,
+    messages: Sequence[AnyMessage] = (),
 ) -> list[Any]:
-    """Load app API tools for ``selected_apps``, optionally plus graph/doc tools."""
+    """Load app API tools for ``selected_apps``, optionally plus graph/doc tools.
+
+    ``messages`` is the transcript so far; apps whose tools are loaded on demand read it to rebuild them.
+    """
     tools: list[Any] = []
     loaded_apps: list[str] = []
 
@@ -68,7 +76,7 @@ async def load_app_api_tools(
             continue
 
         try:
-            loaded = loader(runtime, include_read=include_read, include_write=include_write)
+            loaded = loader(runtime, include_read=include_read, include_write=include_write, messages=messages)
             app_tools = await loaded if inspect.isawaitable(loaded) else loaded
         except ValueError:
             logger.warning(
@@ -113,13 +121,19 @@ async def load_app_api_tools(
     return tools
 
 
-async def load_grant_execution_tools(*, runtime: Runtime[Context], selected_apps: list[str]) -> list[Any]:
+async def load_grant_execution_tools(
+    *,
+    runtime: Runtime[Context],
+    selected_apps: list[str],
+    messages: Sequence[AnyMessage] = (),
+) -> list[Any]:
     """App API tools with write access, plus graph tools."""
     return await load_app_api_tools(
         runtime=runtime,
         selected_apps=selected_apps,
         include_read=True,
         include_write=True,
+        messages=messages,
     )
 
 

@@ -1,10 +1,24 @@
-"""Typed Salesforce tool: the LLM picks an operation, an object and fields; we build the SOQL and URL.
+"""Typed Salesforce tools: one tool per Salesforce object, built from the org's own describe() data.
 
-Objects are an enum (``common.salesforce_schema.GRANT_SOBJECTS`` plus the org's Share objects), and
-fields are checked against the org's own ``describe()`` field lists before anything is sent. Ingestion
-writes those lists to Redis; when the key is missing (Redis keeps nothing across restarts) the first
-run rebuilds and writes them back. A wrong field comes back with close matches and the object's
-fields instead of reaching Salesforce as an HTTP 400.
+No SOQL on purpose. SOQL is the only way to search or filter Salesforce records, but a typed query tool
+has to carry each object's readable and filterable field names as enums in its schema: for the 12 grant
+objects alone that came to ~17k tokens per model call (User has 192 fields), and the alternative, free-text
+SOQL, is where the agent used to guess field names into HTTP 400s. Searching is the access graph's job
+anyway: it already holds permission sets, groups, assignments and record shares with their Salesforce Ids,
+and detection hands those Ids to the grant step. So these tools only read records whose Id the agent
+already has (one record, or a parent's related list such as ``User.PermissionSetAssignments`` to see the
+current state the graph may be behind on) and write.
+
+The objects grants work with (``common.salesforce_schema.GRANT_SOBJECTS``) always have a tool. The org's
+other objects (record share tables such as AccountShare or Project__Share) and the system permission
+columns (``Permissions<Name>`` on PermissionSet and Profile) are left out until the model loads them with
+``load_salesforce_objects``. What it loaded is read back from that tool's earlier results in the
+transcript, and tools are rebuilt from it before every step, so a loaded tool is there from the next step.
+
+Writable fields, their types and short picklists are typed properties in each tool's schema, related lists
+are an enum, and unknown arguments are rejected, so most mistakes fail validation before anything is sent.
+Ingestion writes the describe() data to Redis; when the key is missing (Redis keeps nothing across
+restarts) the first run rebuilds and writes it back.
 """
 
 from __future__ import annotations
@@ -13,15 +27,16 @@ import asyncio
 import difflib
 import json
 import logging
-import re
 import time
 from collections import OrderedDict
+from collections.abc import Sequence
 from typing import Any, Literal
 
+from langchain_core.messages import AnyMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from langgraph.config import get_config
 from langgraph.runtime import Runtime
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model
 from redis.asyncio import Redis
 from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceError
@@ -31,6 +46,7 @@ from aegra_api.core.orm import get_metadata_session_maker
 from aegra_api.settings import settings
 from common.models import AppIntegration
 from common.salesforce_schema import (
+    GRANT_SOBJECTS,
     SCHEMA_TTL_SECONDS,
     build_salesforce_schema,
     dumps_schema,
@@ -44,28 +60,21 @@ from examples.react_agent.salesforce_client import make_salesforce_client
 
 logger = logging.getLogger(__name__)
 
+LOADER_TOOL_NAME = "load_salesforce_objects"
+_TOOL_PREFIX = "salesforce_"
 _ID_PATTERN = r"^[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?$"
-_UNQUOTED_DATE_RE = re.compile(r"^(?:[0-9T:.\-+Z]+|[A-Z_]+(?::\d+)?)$")
-_DATE_TYPES = frozenset({"date", "datetime", "time"})
+_NUMBER_TYPES = frozenset({"double", "currency", "percent"})
 _PERMISSION_FLAG_PREFIX = "Permissions"
-_MAX_LISTED_FIELDS = 60
+_MAX_ENUM_PICKLIST = 25
+"""Picklists with more values (time zones, every object name in ObjectPermissions.SobjectType) stay strings
+in the schema: as enums they would cost thousands of tokens. Values written to them are checked at call time."""
+_FORBID_EXTRA = ConfigDict(extra="forbid")
 
-ReadOperation = Literal["query", "get_record"]
-WriteOperation = Literal["query", "get_record", "create", "update", "delete"]
-ConditionOperator = Literal["=", "!=", "<", "<=", ">", ">=", "LIKE", "IN", "NOT IN"]
-
-
-class Condition(BaseModel):
-    """One WHERE condition; conditions are joined with AND."""
-
-    field: str = Field(description="Field on the object, or Relationship.Field (for example PermissionSet.Name).")
-    op: ConditionOperator = "="
-    value: str | bool | int | float | list[str] | None = Field(
-        description="Value to compare with. A list for IN / NOT IN. null for IS NULL checks with = or !=."
-    )
+ReadOperation = Literal["get_record", "related_list"]
+WriteOperation = Literal["get_record", "related_list", "create", "update", "delete"]
 
 
-# --- field lists ---------------------------------------------------------------------------------
+# --- describe() data -----------------------------------------------------------------------------
 
 _redis: Redis | None = None
 _schemas: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -87,7 +96,7 @@ def _build_schema_blocking(sf: Salesforce) -> dict[str, Any]:
 
 
 async def _org_schema(tenant_id: str, sf: Salesforce) -> dict[str, Any]:
-    """The org's field lists: process memory, then Redis, then ``describe()`` (written back to Redis)."""
+    """The org's describe() data: process memory, then Redis, then ``describe()`` (written back to Redis)."""
     key = schema_key(tenant_id)
     cached = _schemas.get(key)
     if cached is not None and time.monotonic() - cached[0] < _SCHEMA_MEMORY_SECONDS:
@@ -119,129 +128,38 @@ async def _org_schema(tenant_id: str, sf: Salesforce) -> dict[str, Any]:
     return schema
 
 
-# --- validation ----------------------------------------------------------------------------------
+def _fields_of(schema: dict[str, Any], sobject: str) -> dict[str, dict[str, Any]]:
+    return schema["objects"].get(sobject, {}).get("fields", {})
+
+
+def _is_flag(name: str) -> bool:
+    return name.startswith(_PERMISSION_FLAG_PREFIX)
+
+
+# --- execution -----------------------------------------------------------------------------------
 
 
 class _ToolInputError(ValueError):
     """Bad input the model can fix; its message goes back as the tool result."""
 
 
-def _fields_of(schema: dict[str, Any], sobject: str) -> dict[str, dict[str, Any]]:
-    return schema["objects"].get(sobject, {}).get("fields", {})
-
-
-def _field_hint(fields: dict[str, dict[str, Any]], wrong: str) -> str:
-    names = sorted(fields)
-    close = difflib.get_close_matches(wrong, names, n=5, cutoff=0.6)
-    plain = [n for n in names if not n.startswith(_PERMISSION_FLAG_PREFIX)]
-    flags = len(names) - len(plain)
-    listed = ", ".join(plain[:_MAX_LISTED_FIELDS]) + (" ..." if len(plain) > _MAX_LISTED_FIELDS else "")
-    hint = f"Close matches: {', '.join(close)}. " if close else ""
-    if flags:
-        hint += (
-            f"It also has {flags} system permission flags named Permissions<Name> (for example PermissionsApiEnabled). "
-        )
-    return hint + f"Fields: {listed}"
-
-
-def _resolve_field(schema: dict[str, Any], sobject: str, name: str) -> dict[str, Any]:
-    """Return the field's description, for ``Field`` or ``Relationship.Field``."""
-    fields = _fields_of(schema, sobject)
-    if "." not in name:
-        if name not in fields:
-            raise _ToolInputError(f"{sobject} has no field {name!r}. {_field_hint(fields, name)}")
-        return fields[name]
-    relationship, _, target_field = name.partition(".")
-    reference = next((f for f in fields.values() if f.get("rel") == relationship), None)
-    if reference is None:
-        relationships = sorted(f["rel"] for f in fields.values() if f.get("rel"))
-        raise _ToolInputError(
-            f"{sobject} has no relationship {relationship!r}. Relationships: {', '.join(relationships)}"
-        )
-    known_targets = [t for t in reference.get("ref", []) if t in schema["objects"]]
-    if not known_targets or "." in target_field:
-        return {}
-    for target in known_targets:
-        if target_field in _fields_of(schema, target):
-            return _fields_of(schema, target)[target_field]
-    target_fields = _fields_of(schema, known_targets[0])
-    raise _ToolInputError(
-        f"{known_targets[0]} (via {relationship}) has no field {target_field!r}. {_field_hint(target_fields, target_field)}"
-    )
-
-
-def _soql_literal(value: Any, field_type: str | None) -> str:
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value, (int, float)):
-        return str(value)
-    text = str(value)
-    if field_type in _DATE_TYPES and _UNQUOTED_DATE_RE.fullmatch(text):
-        return text
-    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
-def _where_clause(schema: dict[str, Any], sobject: str, conditions: list[Condition]) -> str:
-    parts: list[str] = []
-    for condition in conditions:
-        field = _resolve_field(schema, sobject, condition.field)
-        if field and not field.get("filter"):
-            raise _ToolInputError(f"{sobject}.{condition.field} cannot be used in a filter.")
-        field_type = field.get("type")
-        if condition.op in ("IN", "NOT IN"):
-            values = condition.value if isinstance(condition.value, list) else [condition.value]
-            if not values:
-                raise _ToolInputError(f"{condition.op} on {condition.field} needs at least one value.")
-            literal = "(" + ", ".join(_soql_literal(v, field_type) for v in values) + ")"
-        else:
-            if isinstance(condition.value, list):
-                raise _ToolInputError(f"Use IN or NOT IN to compare {condition.field} with a list.")
-            literal = _soql_literal(condition.value, field_type)
-        parts.append(f"{condition.field} {condition.op} {literal}")
-    return " AND ".join(parts)
-
-
-def _check_writable(schema: dict[str, Any], sobject: str, values: dict[str, Any], flag: str) -> None:
-    if not values:
-        raise _ToolInputError(f"{'create' if flag == 'create' else 'update'} needs values.")
-    fields = _fields_of(schema, sobject)
-    for name in values:
-        if name not in fields:
-            raise _ToolInputError(f"{sobject} has no field {name!r}. {_field_hint(fields, name)}")
-        if not fields[name].get(flag):
-            verb = "set when creating" if flag == "create" else "updated"
-            raise _ToolInputError(f"{sobject}.{name} cannot be {verb}.")
-
-
-# --- execution -----------------------------------------------------------------------------------
-
-
-def _strip_attributes(payload: Any) -> Any:
+def _compact(payload: Any) -> Any:
+    """Drop Salesforce's ``attributes`` blocks and empty (null / false) fields: a PermissionSet record has
+    ~680 permission flags, nearly all false."""
     if isinstance(payload, dict):
-        return {k: _strip_attributes(v) for k, v in payload.items() if k != "attributes"}
+        return {k: _compact(v) for k, v in payload.items() if k != "attributes" and v is not None and v is not False}
     if isinstance(payload, list):
-        return [_strip_attributes(v) for v in payload]
+        return [_compact(v) for v in payload]
     return payload
 
 
-def _format_output(status_code: int, body: str, soql: str | None = None) -> str:
-    header = f"HTTP {status_code}" + (f"\nSOQL: {soql}" if soql else "")
-    return truncate_tool_text(f"{header}\n\n{body.strip() or '(empty body)'}")
+def _format_output(status_code: int, body: str) -> str:
+    return truncate_tool_text(f"HTTP {status_code}\n\n{body.strip() or '(empty body)'}")
 
 
-def _rest(
-    sf: Salesforce,
-    path: str,
-    *,
-    method: str = "GET",
-    params: dict[str, str] | None = None,
-    body: dict[str, Any] | None = None,
-    soql: str | None = None,
-) -> str:
+def _rest(sf: Salesforce, path: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> str:
     try:
-        result = sf.restful(path, method=method, params=params, json=body)
+        result = sf.restful(path, method=method, json=body)
     except SalesforceError as err:
         try:
             status_code = int(getattr(err, "status", 400))
@@ -249,40 +167,54 @@ def _rest(
             status_code = 400
         content = getattr(err, "content", str(err))
         text = content.decode("utf-8", errors="replace") if isinstance(content, bytes) else str(content)
-        return _format_output(status_code, text, soql)
+        return _format_output(status_code, text)
     if result is None:
-        return _format_output(204, "", soql)
-    payload = _strip_attributes(result)
+        return _format_output(204, "")
+    payload = _compact(result)
     text = (
         json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if isinstance(payload, (dict, list))
         else str(payload)
     )
-    return _format_output(200, text, soql)
+    if method == "GET":
+        text = "(null and false fields are left out)\n" + text
+    return _format_output(200, text)
 
 
-def _run_call(sf: Salesforce, schema: dict[str, Any], call: BaseModel) -> str:
+def _check_writable(schema: dict[str, Any], sobject: str, values: dict[str, Any], flag: str) -> None:
+    """What the schema cannot say: create-only vs update-only fields and long picklists."""
+    if not values:
+        raise _ToolInputError(f"{flag} needs values.")
+    fields = _fields_of(schema, sobject)
+    for name, value in values.items():
+        field = fields[name]
+        if not field.get(flag):
+            verb = "set when creating" if flag == "create" else "updated"
+            raise _ToolInputError(f"{sobject}.{name} cannot be {verb}.")
+        allowed = field.get("values") or []
+        if field.get("type") == "picklist" and allowed and value is not None and value not in allowed:
+            close = difflib.get_close_matches(str(value), allowed, n=5, cutoff=0.6)
+            hint = f" Close matches: {', '.join(close)}." if close else ""
+            raise _ToolInputError(f"{value!r} is not a value of {sobject}.{name}.{hint}")
+
+
+def _run_call(sf: Salesforce, schema: dict[str, Any], sobject: str, call: BaseModel) -> str:
     operation: str = call.operation  # type: ignore[attr-defined]
-    sobject: str = call.sobject  # type: ignore[attr-defined]
-    fields: list[str] = list(getattr(call, "fields", None) or ["Id"])
-    record_id: str | None = getattr(call, "record_id", None)
-    values: dict[str, Any] = dict(getattr(call, "values", None) or {})
+    record_id: str | None = call.record_id  # type: ignore[attr-defined]
+    related_list: str | None = getattr(call, "related_list", None)
+    values_model: BaseModel | None = getattr(call, "values", None)
+    values = values_model.model_dump(exclude_unset=True) if values_model is not None else {}
     try:
-        if operation in ("get_record", "update", "delete") and not record_id:
-            raise _ToolInputError(f"{operation} needs record_id.")
-        if operation == "query":
-            for name in fields:
-                _resolve_field(schema, sobject, name)
-            soql = f"SELECT {', '.join(dict.fromkeys(fields))} FROM {sobject}"
-            where = getattr(call, "where", None) or []
-            if where:
-                soql += f" WHERE {_where_clause(schema, sobject, where)}"
-            soql += f" LIMIT {call.limit}"  # type: ignore[attr-defined]
-            return _rest(sf, "query", params={"q": soql}, soql=soql)
+        if operation != "create" and not record_id:
+            what = "the parent record's id" if operation == "related_list" else "record_id"
+            raise _ToolInputError(f"{operation} needs {what}.")
         if operation == "get_record":
-            for name in fields:
-                _resolve_field(schema, sobject, name)
-            return _rest(sf, f"sobjects/{sobject}/{record_id}", params={"fields": ",".join(fields)})
+            return _rest(sf, f"sobjects/{sobject}/{record_id}")
+        if operation == "related_list":
+            if not related_list:
+                raise _ToolInputError(f"related_list needs related_list (which parent list of {sobject} records).")
+            parent, _, relationship = related_list.partition(".")
+            return _rest(sf, f"sobjects/{parent}/{record_id}/{relationship}")
         if operation == "create":
             _check_writable(schema, sobject, values, "create")
             return _rest(sf, f"sobjects/{sobject}", method="POST", body=values)
@@ -296,41 +228,190 @@ def _run_call(sf: Salesforce, schema: dict[str, Any], call: BaseModel) -> str:
         return f"Not sent: {exc}"
 
 
-def _call_model(objects: list[str], *, allow_write: bool) -> type[BaseModel]:
-    sobject_enum = Literal[tuple(objects)]  # type: ignore[valid-type]
-    operations = WriteOperation if allow_write else ReadOperation
+# --- tool schemas --------------------------------------------------------------------------------
+
+
+def _enum(names: Sequence[str]) -> Any:
+    return Literal[tuple(names)]  # type: ignore[valid-type]
+
+
+def _value_type(field: dict[str, Any]) -> Any:
+    kind = field.get("type")
+    if kind == "boolean":
+        return bool
+    if kind == "int":
+        return int
+    if kind in _NUMBER_TYPES:
+        return float
+    values = field.get("values") or []
+    if kind == "picklist" and 0 < len(values) <= _MAX_ENUM_PICKLIST:
+        return _enum(values)
+    return str
+
+
+def _slim_values_schema(schema: dict[str, Any]) -> None:
+    """Keep each value property to its type: no null alternative, no default, no title.
+
+    Leaving a field out already means "do not set it", so the nullable wrapper Pydantic adds to optional
+    fields only costs tokens (about 40 per field; User has 161 writable fields).
+    """
+    schema.pop("title", None)
+    for name, prop in schema.get("properties", {}).items():
+        options = [option for option in prop.get("anyOf", []) if option.get("type") != "null"]
+        schema["properties"][name] = (
+            options[0] if len(options) == 1 else {k: v for k, v in prop.items() if k == "anyOf"}
+        )
+
+
+_VALUES_CONFIG = ConfigDict(extra="forbid", json_schema_extra=_slim_values_schema)
+
+
+def _object_model(
+    sobject: str,
+    described: dict[str, Any],
+    *,
+    allow_write: bool,
+    loaded_flags: set[str],
+) -> type[BaseModel]:
+    fields: dict[str, dict[str, Any]] = described.get("fields", {})
+    related_lists: list[str] = described.get("related_lists", [])
     model_fields: dict[str, Any] = {
         "operation": (
-            operations,
+            WriteOperation if allow_write else ReadOperation,
             Field(
-                description="query: SOQL built from fields/where/limit. get_record: one record by id."
+                description="get_record: one record, all its fields. related_list: the records a parent lists "
+                "(for example a user's permission set assignments)."
                 + (" create / update / delete: change one record." if allow_write else "")
             ),
         ),
-        "sobject": (sobject_enum, Field(description="Salesforce object.")),
-        "fields": (
-            list[str] | None,
-            Field(
-                default=None,
-                description="Fields to return (query, get_record). Field or Relationship.Field. Default Id.",
-            ),
-        ),
-        "where": (list[Condition] | None, Field(default=None, description="query only: conditions, joined with AND.")),
-        "limit": (int, Field(default=50, ge=1, le=200, description="query only: maximum rows.")),
         "record_id": (
             str | None,
-            Field(default=None, pattern=_ID_PATTERN, description="Record id for get_record, update, delete."),
-        ),
-    }
-    if allow_write:
-        model_fields["values"] = (
-            dict[str, Any] | None,
             Field(
                 default=None,
-                description='create / update: field values, for example {"AssigneeId": ..., "PermissionSetId": ...}.',
+                pattern=_ID_PATTERN,
+                description="The record's id; for related_list, the parent record's id.",
             ),
+        ),
+    }
+    if related_lists:
+        model_fields["related_list"] = (
+            _enum(related_lists) | None,
+            Field(default=None, description="related_list only: Parent.Relationship to list."),
         )
-    return create_model("SalesforceCall" if allow_write else "SalesforceReadCall", **model_fields)
+    writable = sorted(
+        name
+        for name, field in fields.items()
+        if (field.get("create") or field.get("update")) and (not _is_flag(name) or name in loaded_flags)
+    )
+    if allow_write and writable:
+        values = create_model(
+            f"{sobject}Values",
+            __config__=_VALUES_CONFIG,
+            **{name: (_value_type(fields[name]) | None, None) for name in writable},
+        )
+        model_fields["values"] = (
+            values | None,
+            Field(default=None, description="create / update: field values to set."),
+        )
+    return create_model(f"{sobject}Call", __config__=_FORBID_EXTRA, **model_fields)
+
+
+def _object_tool(
+    sf: Salesforce,
+    schema: dict[str, Any],
+    sobject: str,
+    *,
+    allow_write: bool,
+    loaded_flags: set[str],
+) -> StructuredTool:
+    call_model = _object_model(sobject, schema["objects"][sobject], allow_write=allow_write, loaded_flags=loaded_flags)
+
+    def run(**kwargs: Any) -> str:
+        return _run_call(sf, schema, sobject, call_model.model_validate(kwargs))
+
+    verb = "Read or change" if allow_write else "Read"
+    return StructuredTool.from_function(
+        func=run,
+        name=f"{_TOOL_PREFIX}{sobject}",
+        description=f"{verb} Salesforce {sobject} records by id.",
+        args_schema=call_model,
+    )
+
+
+# --- loading more objects ------------------------------------------------------------------------
+
+
+def loaded_from_messages(messages: Sequence[AnyMessage]) -> tuple[list[str], set[str]]:
+    """Objects (in load order) and permission flags earlier load_salesforce_objects calls loaded."""
+    objects: list[str] = []
+    flags: set[str] = set()
+    for message in messages:
+        if not isinstance(message, ToolMessage) or message.name != LOADER_TOOL_NAME:
+            continue
+        artifact = message.artifact if isinstance(message.artifact, dict) else {}
+        objects.extend(name for name in artifact.get("objects") or [] if name not in objects)
+        flags.update(artifact.get("permission_flags") or [])
+    return objects, flags
+
+
+def _loader_tool(schema: dict[str, Any], loaded_objects: list[str]) -> StructuredTool:
+    loadable = sorted(name for name in schema["objects"] if name not in GRANT_SOBJECTS and name not in loaded_objects)
+    flag_owners: dict[str, list[str]] = {}
+    for sobject in GRANT_SOBJECTS:
+        for name, field in _fields_of(schema, sobject).items():
+            if _is_flag(name) and (field.get("create") or field.get("update")):
+                flag_owners.setdefault(name, []).append(sobject)
+    all_flags = sorted(flag_owners)
+
+    model_fields: dict[str, Any] = {}
+    if loadable:
+        model_fields["objects"] = (
+            list[_enum(loadable)] | None,
+            Field(default=None, description="Objects to get a tool for."),
+        )
+    model_fields["permission_flags"] = (
+        list[str] | None,
+        Field(
+            default=None,
+            description="System permission columns to make settable, as Permissions<Name> "
+            "(for example PermissionsApiEnabled).",
+        ),
+    )
+    args_model = create_model("LoadSalesforceObjects", __config__=_FORBID_EXTRA, **model_fields)
+
+    def load(objects: list[str] | None = None, permission_flags: list[str] | None = None) -> tuple[str, dict[str, Any]]:
+        new_objects = [name for name in dict.fromkeys(objects or []) if name not in loaded_objects]
+        good_flags = [name for name in dict.fromkeys(permission_flags or []) if name in flag_owners]
+        lines: list[str] = []
+        if new_objects:
+            lines.append("Loaded tools: " + ", ".join(f"{_TOOL_PREFIX}{name}" for name in new_objects) + ".")
+        for name in good_flags:
+            owners = ", ".join(f"{_TOOL_PREFIX}{owner}" for owner in flag_owners[name])
+            lines.append(f"{name} can now be set with {owners}.")
+        for name in dict.fromkeys(permission_flags or []):
+            if name not in flag_owners:
+                close = difflib.get_close_matches(name, all_flags, n=5, cutoff=0.6)
+                hint = f" Close matches: {', '.join(close)}." if close else ""
+                lines.append(f"No system permission column {name!r}.{hint}")
+        if new_objects or good_flags:
+            lines.append("They are available from your next step.")
+        if not lines:
+            lines.append("Nothing new to load.")
+        return "\n".join(lines), {"objects": new_objects, "permission_flags": good_flags}
+
+    return StructuredTool.from_function(
+        func=load,
+        name=LOADER_TOOL_NAME,
+        description=(
+            "Get typed tools for more Salesforce objects. At first only these objects have tools: "
+            + ", ".join(GRANT_SOBJECTS)
+            + ". Load a record share table (AccountShare, Project__Share, ...: who can see one record) to "
+            "read or add record shares, and load system permission columns (Permissions<Name>) to set them "
+            "on PermissionSet or Profile. Reading a record already returns its permission columns."
+        ),
+        args_schema=args_model,
+        response_format="content_and_artifact",
+    )
 
 
 # --- client --------------------------------------------------------------------------------------
@@ -399,8 +480,12 @@ async def build_salesforce_rest_tools(
     *,
     include_read: bool = True,
     include_write: bool = True,
+    messages: Sequence[AnyMessage] = (),
 ) -> list[StructuredTool]:
-    """Build the typed Salesforce tool for the connected org."""
+    """One typed tool per grant object and per loaded object, plus the loader, for the connected org.
+
+    ``messages`` is the transcript so far: objects and permission flags loaded in it get their tools.
+    """
     if not include_read and not include_write:
         return []
 
@@ -409,30 +494,26 @@ async def build_salesforce_rest_tools(
     if not schema["objects"]:
         msg = "Salesforce describe returned no objects for this org"
         raise ValueError(msg)  # load_app_api_tools logs it and skips Salesforce tools
-    call_model = _call_model(sorted(schema["objects"]), allow_write=include_write)
 
-    def salesforce_api(**kwargs: Any) -> str:
-        return _run_call(sf, schema, call_model.model_validate(kwargs))
+    loaded_objects, loaded_flags = loaded_from_messages(messages)
+    loaded_objects = [name for name in loaded_objects if name in schema["objects"]]
+    core = [name for name in GRANT_SOBJECTS if name in schema["objects"]]
 
-    description = (
-        "Read or change Salesforce records. Pick an operation and an object; fields and filters are checked "
-        "against this org's fields before anything is sent. Use Relationship.Field to read a related record "
-        "in the same call (for example PermissionSet.Name on PermissionSetAssignment)."
-    )
-    if not include_write:
-        description = "Read Salesforce records. " + description.split(". ", 1)[1]
+    def tool_for(sobject: str) -> StructuredTool:
+        return _object_tool(sf, schema, sobject, allow_write=include_write, loaded_flags=loaded_flags)
 
+    # Loaded tools go last so the tools before them, the start of the prompt, stay the same.
+    tools = [
+        *(tool_for(name) for name in core),
+        _loader_tool(schema, loaded_objects),
+        *(tool_for(name) for name in loaded_objects),
+    ]
     logger.info(
-        "salesforce_rest_tools: tenant_id=%s include_write=%s objects=%s",
+        "salesforce_rest_tools: tenant_id=%s include_write=%s core=%s loaded=%s flags=%s",
         runtime.context.tenant_id.strip(),
         include_write,
-        len(schema["objects"]),
+        len(core),
+        loaded_objects,
+        sorted(loaded_flags),
     )
-    return [
-        StructuredTool.from_function(
-            func=salesforce_api,
-            name="salesforce_api",
-            description=description,
-            args_schema=call_model,
-        )
-    ]
+    return tools

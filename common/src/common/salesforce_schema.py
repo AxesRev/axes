@@ -4,8 +4,11 @@ Ingestion builds them from ``describe()`` while it has the org open and writes t
 the agent reads them back, and rebuilds them itself when the key is missing (Redis keeps no data
 across restarts). Both sides call ``build_salesforce_schema`` so they store the same shape.
 
-Shape: ``{"objects": {"PermissionSetAssignment": {"fields": {"AssigneeId": {...}, ...}}, ...}}``
-with each field trimmed to what the tool validates against (see ``trim_field``).
+Shape: ``{"objects": {"PermissionSetAssignment": {"fields": {"AssigneeId": {...}, ...},
+"related_lists": ["PermissionSet.Assignments", "User.PermissionSetAssignments"]}, ...}}``
+with each field trimmed to what the tool validates against (see ``trim_field``). ``related_lists`` are the
+parent relationships that list an object's records (``GET sobjects/User/<id>/PermissionSetAssignments``),
+taken from the parents' ``childRelationships``.
 """
 
 from __future__ import annotations
@@ -44,7 +47,7 @@ _DESCRIBE_WORKERS = 8
 
 def schema_key(tenant_id: str) -> str:
     """Redis key holding one tenant's Salesforce field lists."""
-    return f"salesforce_schema:{tenant_database(tenant_id)}"
+    return f"salesforce_schema:v2:{tenant_database(tenant_id)}"
 
 
 def trim_field(field: dict[str, Any]) -> dict[str, Any]:
@@ -78,18 +81,36 @@ def share_object_names(global_describe: dict[str, Any]) -> list[str]:
 
 def _describe(sf: Any, name: str) -> tuple[str, dict[str, Any] | None]:
     try:
-        return name, trim_describe(getattr(sf, name).describe())
+        return name, getattr(sf, name).describe()
     except Exception as exc:  # noqa: BLE001 - an object missing in this org is skipped
         logger.info("salesforce_schema_describe_skipped name=%s error=%s", name, exc)
         return name, None
 
 
-def build_salesforce_schema(sf: Any, share_objects: Iterable[str] = ()) -> dict[str, Any]:
-    """Describe ``GRANT_SOBJECTS`` plus ``share_objects`` with a simple_salesforce client (blocking)."""
-    names = list(dict.fromkeys([*GRANT_SOBJECTS, *share_objects]))
+def _describe_all(sf: Any, names: Iterable[str]) -> dict[str, dict[str, Any]]:
     with ThreadPoolExecutor(max_workers=_DESCRIBE_WORKERS) as pool:
-        described = dict(pool.map(lambda n: _describe(sf, n), names))
-    return {"objects": {name: d for name, d in described.items() if d is not None}}
+        described = dict(pool.map(lambda n: _describe(sf, n), list(names)))
+    return {name: d for name, d in described.items() if d is not None}
+
+
+def build_salesforce_schema(sf: Any, share_objects: Iterable[str] = ()) -> dict[str, Any]:
+    """Describe ``GRANT_SOBJECTS`` plus ``share_objects`` with a simple_salesforce client (blocking).
+
+    The objects' parents (the targets of their reference fields, such as Account for AccountShare) are
+    described too, only to read which of their related lists hold the objects' records.
+    """
+    names = list(dict.fromkeys([*GRANT_SOBJECTS, *share_objects]))
+    described = _describe_all(sf, names)
+    objects = {name: trim_describe(d) for name, d in described.items()}
+    parents = {t for o in objects.values() for f in o["fields"].values() for t in f.get("ref", [])} - set(described)
+    for parent, describe in [*described.items(), *_describe_all(sf, sorted(parents)).items()]:
+        for relationship in describe.get("childRelationships") or []:
+            child, name = relationship.get("childSObject"), relationship.get("relationshipName")
+            if child in objects and name:
+                objects[child].setdefault("related_lists", []).append(f"{parent}.{name}")
+    for described_object in objects.values():
+        described_object["related_lists"] = sorted(set(described_object.get("related_lists", [])))
+    return {"objects": objects}
 
 
 def dumps_schema(schema: dict[str, Any]) -> str:
