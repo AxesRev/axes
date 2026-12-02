@@ -1,5 +1,4 @@
 import logging
-from datetime import UTC, datetime
 from typing import Any, cast
 
 from langchain_core.messages import AIMessage
@@ -44,7 +43,6 @@ async def call_model(
     ).bind_tools(tools)
 
     system_message = runtime.context.system_prompt.format(
-        system_time=datetime.now(tz=UTC).isoformat(),
         user_context=build_user_context_block(state.user_contexts),
         doc_corpus_context=state.doc_corpus_context.strip(),
         graph_schema=build_graph_schema_block(state.graph_schema),
