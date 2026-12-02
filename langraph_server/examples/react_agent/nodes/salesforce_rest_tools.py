@@ -201,7 +201,7 @@ def _run_call(sf: Salesforce, schema: dict[str, Any], sobject: str, call: BaseMo
     operation: str = call.operation  # type: ignore[attr-defined]
     record_id: str | None = call.record_id  # type: ignore[attr-defined]
     values_model: BaseModel | None = getattr(call, "values", None)
-    # Strict mode sends every writable field; null means "do not set it".
+    # null means "do not set it".
     values = values_model.model_dump(exclude_none=True) if values_model is not None else {}
     try:
         if operation != "create" and not record_id:
@@ -246,8 +246,7 @@ def _slim_values_schema(schema: dict[str, Any]) -> None:
     """Write each value property as ``{"type": [<type>, "null"]}`` (plus its enum, with null).
 
     Pydantic writes an optional field as ``anyOf: [<type>, null]`` with a default and a title, about 40
-    tokens per field (User has 161 writable fields); this form says the same in a few tokens, and is what
-    OpenAI strict mode accepts for "may be left empty".
+    tokens per field (User has 161 writable fields); this form says the same in a few tokens.
     """
     schema.pop("title", None)
     for name, prop in schema.get("properties", {}).items():
@@ -321,7 +320,7 @@ def _object_tool(
         name=f"{_TOOL_PREFIX}{sobject}",
         description=f"{verb} Salesforce {sobject} records by id.",
         args_schema=call_model,
-        metadata={OPENAI_STRICT_METADATA: True},
+        metadata={OPENAI_STRICT_METADATA: False},
     )
 
 
@@ -398,7 +397,7 @@ def _loader_tool(schema: dict[str, Any], loaded_objects: list[str]) -> Structure
         ),
         args_schema=args_model,
         response_format="content_and_artifact",
-        metadata={OPENAI_STRICT_METADATA: True},
+        metadata={OPENAI_STRICT_METADATA: False},
     )
 
 

@@ -30,10 +30,10 @@ async def call_model(
         tools = await _get_all_tools(runtime)
     logger.info("Node call_model: %d tool(s) available: %s", len(tools), [t.name for t in tools])
     if runtime.context.model.startswith("openai/"):
-        # Already-converted tools keep their "strict" flag through bind_tools; the rest stay non-strict.
+        # Already-converted tools keep their "strict" flag through bind_tools; the rest are sent as they are.
         tools = [
-            convert_to_openai_tool(tool, strict=True)
-            if (getattr(tool, "metadata", None) or {}).get(OPENAI_STRICT_METADATA)
+            convert_to_openai_tool(tool, strict=strict)
+            if (strict := (getattr(tool, "metadata", None) or {}).get(OPENAI_STRICT_METADATA)) is not None
             else tool
             for tool in tools
         ]

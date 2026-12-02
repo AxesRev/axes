@@ -16,9 +16,12 @@ logger = logging.getLogger(__name__)
 TOOLS: list[Any] = [search_docs_by_string]
 
 OPENAI_STRICT_METADATA = "openai_strict"
-"""Tool metadata key: call_model sends such tools to OpenAI models with ``strict: true``, so OpenAI only lets
-the model produce arguments that match the tool's schema. Strict mode needs every property listed as
-required, so a tool's optional arguments must accept null (null meaning "not given")."""
+"""Tool metadata key holding the ``strict`` flag call_model sends with the tool to OpenAI models.
+
+OpenAI's Responses API makes a tool strict on its own when ``strict`` is left out, and strict mode makes the
+model write every property. Tools with many optional arguments (a Salesforce object with 161 writable
+fields) set it to False: the model then writes only what it sets (42 output tokens instead of 1,366 for a
+User profile change), and the tool validates its arguments itself."""
 
 _MAX_TOOL_RESULT_TOKENS = 30_000
 _TOO_LARGE_MESSAGE = "Result was too large, use the tool with more narrow filters"
