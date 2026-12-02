@@ -47,7 +47,7 @@ _DESCRIBE_WORKERS = 8
 
 def schema_key(tenant_id: str) -> str:
     """Redis key holding one tenant's Salesforce field lists."""
-    return f"salesforce_schema:v2:{tenant_database(tenant_id)}"
+    return f"salesforce_schema:{tenant_database(tenant_id)}"
 
 
 def trim_field(field: dict[str, Any]) -> dict[str, Any]:
