@@ -6,8 +6,7 @@ objects alone that came to ~17k tokens per model call (User has 192 fields), and
 SOQL, is where the agent used to guess field names into HTTP 400s. Searching is the access graph's job
 anyway: it already holds permission sets, groups, assignments and record shares with their Salesforce Ids,
 and detection hands those Ids to the grant step. So these tools only read records whose Id the agent
-already has (one record, or a parent's related list such as ``User.PermissionSetAssignments`` to see the
-current state the graph may be behind on) and write.
+already has and write.
 
 The objects grants work with (``common.salesforce_schema.GRANT_SOBJECTS``) always have a tool. The org's
 other objects (record share tables such as AccountShare or Project__Share) and the system permission
@@ -15,8 +14,8 @@ columns (``Permissions<Name>`` on PermissionSet and Profile) are left out until 
 ``load_salesforce_objects``. What it loaded is read back from that tool's earlier results in the
 transcript, and tools are rebuilt from it before every step, so a loaded tool is there from the next step.
 
-Writable fields, their types and short picklists are typed properties in each tool's schema, related lists
-are an enum, and unknown arguments are rejected, so most mistakes fail validation before anything is sent.
+Writable fields, their types and short picklists are typed properties in each tool's schema, and unknown
+arguments are rejected, so most mistakes fail validation before anything is sent.
 Ingestion writes the describe() data to Redis; when the key is missing (Redis keeps nothing across
 restarts) the first run rebuilds and writes it back.
 """
@@ -70,8 +69,8 @@ _MAX_ENUM_PICKLIST = 25
 in the schema: as enums they would cost thousands of tokens. Values written to them are checked at call time."""
 _FORBID_EXTRA = ConfigDict(extra="forbid")
 
-ReadOperation = Literal["get_record", "related_list"]
-WriteOperation = Literal["get_record", "related_list", "create", "update", "delete"]
+ReadOperation = Literal["get_record"]
+WriteOperation = Literal["get_record", "create", "update", "delete"]
 
 
 # --- describe() data -----------------------------------------------------------------------------
@@ -201,20 +200,13 @@ def _check_writable(schema: dict[str, Any], sobject: str, values: dict[str, Any]
 def _run_call(sf: Salesforce, schema: dict[str, Any], sobject: str, call: BaseModel) -> str:
     operation: str = call.operation  # type: ignore[attr-defined]
     record_id: str | None = call.record_id  # type: ignore[attr-defined]
-    related_list: str | None = getattr(call, "related_list", None)
     values_model: BaseModel | None = getattr(call, "values", None)
     values = values_model.model_dump(exclude_unset=True) if values_model is not None else {}
     try:
         if operation != "create" and not record_id:
-            what = "the parent record's id" if operation == "related_list" else "record_id"
-            raise _ToolInputError(f"{operation} needs {what}.")
+            raise _ToolInputError(f"{operation} needs record_id.")
         if operation == "get_record":
             return _rest(sf, f"sobjects/{sobject}/{record_id}")
-        if operation == "related_list":
-            if not related_list:
-                raise _ToolInputError(f"related_list needs related_list (which parent list of {sobject} records).")
-            parent, _, relationship = related_list.partition(".")
-            return _rest(sf, f"sobjects/{parent}/{record_id}/{relationship}")
         if operation == "create":
             _check_writable(schema, sobject, values, "create")
             return _rest(sf, f"sobjects/{sobject}", method="POST", body=values)
@@ -274,30 +266,19 @@ def _object_model(
     loaded_flags: set[str],
 ) -> type[BaseModel]:
     fields: dict[str, dict[str, Any]] = described.get("fields", {})
-    related_lists: list[str] = described.get("related_lists", [])
     model_fields: dict[str, Any] = {
         "operation": (
             WriteOperation if allow_write else ReadOperation,
             Field(
-                description="get_record: one record, all its fields. related_list: the records a parent lists "
-                "(for example a user's permission set assignments)."
+                description="get_record: one record, all its fields."
                 + (" create / update / delete: change one record." if allow_write else "")
             ),
         ),
         "record_id": (
             str | None,
-            Field(
-                default=None,
-                pattern=_ID_PATTERN,
-                description="The record's id; for related_list, the parent record's id.",
-            ),
+            Field(default=None, pattern=_ID_PATTERN, description="The record's id."),
         ),
     }
-    if related_lists:
-        model_fields["related_list"] = (
-            _enum(related_lists) | None,
-            Field(default=None, description="related_list only: Parent.Relationship to list."),
-        )
     writable = sorted(
         name
         for name, field in fields.items()
