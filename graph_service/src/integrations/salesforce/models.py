@@ -100,9 +100,14 @@ def build_record_permission_extra(
 
 
 class SalesforceGroupExtra(BaseModel):
-    """Optional shape stored on Group.extra for Salesforce-backed groups."""
+    """Optional shape stored on Group.extra for Salesforce-backed groups.
 
-    kind: Literal["public_group", "role_group"]
+    ``role``: users whose role is exactly ``role_id``. ``role_and_subordinates``: that role and every role below it.
+    """
+
+    kind: Literal["public_group", "role", "role_and_subordinates", "other"]
+    role_id: str | None = None
+    """UserRole Id (Group.RelatedId) for role and role_and_subordinates groups."""
 
 
 class SalesforceUserPermissionFlag(BaseModel):

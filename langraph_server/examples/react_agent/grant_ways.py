@@ -44,6 +44,7 @@ RETURN
   CASE WHEN subject:Profile THEN 'profile' ELSE 'group' END AS subject_kind,
   subject.name AS subject_name,
   subject.external_id AS subject_external_id,
+  subject.extra AS subject_extra,
   parent_profiles,
   assigned_groups
 ORDER BY target_kind, target.name, permission, subject_kind, subject.name
@@ -96,6 +97,22 @@ def _access_type(extra: Any) -> str:
     return _text(payload.get("access_type")) if isinstance(payload, dict) else ""
 
 
+def _group_attach(extra: Any) -> str:
+    """How a user gets into a group: role groups follow the user's role, so joining one means a role change."""
+    payload = extra
+    if isinstance(extra, str) and extra.strip():
+        try:
+            payload = json.loads(extra)
+        except json.JSONDecodeError:
+            return "add to group"
+    kind = _text(payload.get("kind")) if isinstance(payload, dict) else ""
+    if kind == "role":
+        return "change the user's role to"
+    if kind == "role_and_subordinates":
+        return "change the user's role to this role or one below it:"
+    return "add to group"
+
+
 def _map_list(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
@@ -126,7 +143,7 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
         subject_external_id = _text(row.get("subject_external_id"))
         if not target_kind or not permission or not subject_kind:
             continue
-        attach = "assign profile" if subject_kind == "profile" else "add to group"
+        attach = "assign profile" if subject_kind == "profile" else _group_attach(row.get("subject_extra"))
         add(
             GrantWay(
                 target_kind=target_kind,

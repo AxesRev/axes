@@ -1,4 +1,9 @@
-"""Salesforce role hierarchy ingestion → MANAGER_OF edges."""
+"""Salesforce role hierarchy ingestion → MANAGER_OF edges and role group membership.
+
+Salesforce keeps no GroupMember rows for role groups: it derives them from User.UserRoleId and the role tree.
+The graph mirrors that tree instead of flattening it:
+user -> its Role group -> that role's RoleAndSubordinates group -> the parent role's RoleAndSubordinates group.
+"""
 
 from __future__ import annotations
 
@@ -8,17 +13,25 @@ from typing import Any
 from simple_salesforce import Salesforce
 
 from integrations.salesforce.client import query_all
+from integrations.salesforce.ingestion.groups import ROLE_AND_SUBORDINATES_GROUP_TYPES, ROLE_GROUP_TYPE
 from integrations.salesforce.ingestion.shared import (
     SALESFORCE_APP,
     ConnectionRef,
     ManagerOfRow,
+    MemberOfRow,
     merge_manager_of,
+    merge_member_of,
 )
 
 logger = logging.getLogger(__name__)
 
 _ROLE_SOQL = "SELECT Id, Name, ParentRoleId FROM UserRole"
 _USER_SOQL = "SELECT Id, UserRoleId FROM User WHERE IsActive = true AND UserRoleId != null"
+_ROLE_GROUP_SOQL = """
+SELECT Id, Type, RelatedId
+FROM Group
+WHERE Type IN ('Role', 'RoleAndSubordinatesInternal')
+"""
 
 
 def _ancestor_role_ids(role_id: str, parent_by_role: dict[str, str | None]) -> set[str]:
@@ -85,6 +98,64 @@ def build_manager_of_rows_from_role_tree(
     return list(deduped.values())
 
 
+def build_role_group_member_rows(
+    users: list[dict[str, Any]],
+    roles: list[dict[str, Any]],
+    role_groups: list[dict[str, Any]],
+) -> list[MemberOfRow]:
+    """User -> own Role group, Role group -> own RoleAndSubordinates group, and each RoleAndSubordinates
+    group -> its parent role's RoleAndSubordinates group."""
+    role_group_by_role: dict[str, str] = {}
+    subtree_group_by_role: dict[str, str] = {}
+    for group in role_groups:
+        role_id = group.get("RelatedId")
+        if not role_id:
+            continue
+        if group.get("Type") == ROLE_GROUP_TYPE:
+            role_group_by_role[str(role_id)] = str(group["Id"])
+        elif group.get("Type") in ROLE_AND_SUBORDINATES_GROUP_TYPES:
+            subtree_group_by_role[str(role_id)] = str(group["Id"])
+
+    rows: list[MemberOfRow] = []
+    for user in users:
+        group_id = role_group_by_role.get(str(user.get("UserRoleId") or ""))
+        if group_id:
+            rows.append(
+                MemberOfRow(
+                    member_kind="identity",
+                    member_external_id=str(user["Id"]),
+                    member_app=SALESFORCE_APP,
+                    group_external_id=group_id,
+                )
+            )
+    for role in roles:
+        role_id = str(role["Id"])
+        subtree_group_id = subtree_group_by_role.get(role_id)
+        if subtree_group_id is None:
+            continue
+        role_group_id = role_group_by_role.get(role_id)
+        if role_group_id:
+            rows.append(
+                MemberOfRow(
+                    member_kind="group",
+                    member_external_id=role_group_id,
+                    member_app=SALESFORCE_APP,
+                    group_external_id=subtree_group_id,
+                )
+            )
+        parent_subtree_group_id = subtree_group_by_role.get(str(role.get("ParentRoleId") or ""))
+        if parent_subtree_group_id:
+            rows.append(
+                MemberOfRow(
+                    member_kind="group",
+                    member_external_id=subtree_group_id,
+                    member_app=SALESFORCE_APP,
+                    group_external_id=parent_subtree_group_id,
+                )
+            )
+    return rows
+
+
 async def ingest_roles(
     sf: Salesforce,
     *,
@@ -94,4 +165,6 @@ async def ingest_roles(
     roles = query_all(sf, _ROLE_SOQL)
     rows = build_manager_of_rows_from_role_tree(users, roles)
     await merge_manager_of(rows)
-    logger.info("merged_manager_of count=%s", len(rows))
+    member_rows = build_role_group_member_rows(users, roles, query_all(sf, _ROLE_GROUP_SOQL))
+    await merge_member_of(member_rows)
+    logger.info("merged_manager_of count=%s role_group_member_of=%s", len(rows), len(member_rows))

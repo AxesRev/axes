@@ -23,7 +23,7 @@ from integrations.salesforce.soql import build_group_by_ids_soql
 logger = logging.getLogger(__name__)
 
 _GROUP_SOQL = """
-SELECT Id, Name, DeveloperName, Type
+SELECT Id, Name, DeveloperName, Type, RelatedId
 FROM Group
 WHERE Type IN ('Regular', 'Role', 'RoleAndSubordinatesInternal')
 """
@@ -34,15 +34,26 @@ FROM GroupMember
 """
 
 
+ROLE_GROUP_TYPE = "Role"
+ROLE_AND_SUBORDINATES_GROUP_TYPES = frozenset({"RoleAndSubordinates", "RoleAndSubordinatesInternal"})
+
+
 def _group_kind(group_type: str) -> str:
     if group_type == "Regular":
         return "public_group"
-    return "role_group"
+    if group_type == ROLE_GROUP_TYPE:
+        return "role"
+    if group_type in ROLE_AND_SUBORDINATES_GROUP_TYPES:
+        return "role_and_subordinates"
+    return "other"
 
 
 def group_row_from_record(group: dict[str, Any], *, connection: ConnectionRef) -> GroupRow:
     group_type = str(group.get("Type") or "Regular")
-    extra = SalesforceGroupExtra(kind=_group_kind(group_type))  # type: ignore[arg-type]
+    kind = _group_kind(group_type)
+    is_role_group = kind in ("role", "role_and_subordinates")
+    role_id = str(group["RelatedId"]) if is_role_group and group.get("RelatedId") else None
+    extra = SalesforceGroupExtra(kind=kind, role_id=role_id)  # type: ignore[arg-type]
     return GroupRow(
         external_id=str(group["Id"]),
         name=str(group.get("DeveloperName") or group.get("Name") or group["Id"]),
