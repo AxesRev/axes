@@ -90,6 +90,29 @@ def _access_type(extra: Any) -> str:
     return _text(payload.get("access_type")) if isinstance(payload, dict) else ""
 
 
+_PROFILE_ATTACH_BY_KIND = {
+    "profile": "assign profile",
+    "permission_set": "assign permission set",
+    "permission_set_group": "assign permission set group",
+}
+
+
+def _profile_attach(extra: Any) -> str:
+    """Profile nodes are profiles, permission sets or permission set groups; each is assigned differently."""
+    payload = extra
+    if isinstance(extra, str) and extra.strip():
+        try:
+            payload = json.loads(extra)
+        except json.JSONDecodeError:
+            return "assign profile"
+    if not isinstance(payload, dict):
+        return "assign profile"
+    attach = _PROFILE_ATTACH_BY_KIND.get(_text(payload.get("kind")), "assign profile")
+    if payload.get("session_activation_required"):
+        attach += " (applies only in a session where it is activated)"
+    return attach
+
+
 def _group_attach(extra: Any) -> str:
     """How a user gets into a group: role groups follow the user's role, so joining one means a role change."""
     payload = extra
@@ -136,7 +159,10 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
         subject_external_id = _text(row.get("subject_external_id"))
         if not target_kind or not permission or not subject_kind:
             continue
-        attach = "assign profile" if subject_kind == "profile" else _group_attach(row.get("subject_extra"))
+        if subject_kind == "profile":
+            attach = _profile_attach(row.get("subject_extra"))
+        else:
+            attach = _group_attach(row.get("subject_extra"))
         add(
             GrantWay(
                 target_kind=target_kind,
