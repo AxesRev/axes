@@ -128,8 +128,9 @@ class InheritsAccessRow(TypedDict):
     field: str
 
 
-class GroupScopePermissionEdgeRow(TypedDict):
-    group_external_id: str
+class ConnectionScopePermissionEdgeRow(TypedDict):
+    connection_app: str
+    connection_external_id: str
     scope_external_id: str
     permission: str
     effect: str
@@ -137,7 +138,8 @@ class GroupScopePermissionEdgeRow(TypedDict):
 
 
 class RecordPermissionEdgeRow(TypedDict):
-    subject_kind: Literal["identity", "group"]
+    subject_kind: Literal["identity", "group", "connection"]
+    """``connection``: the whole org (a share to All Internal Users); subject_external_id is the org id."""
     subject_external_id: str
     subject_app: str
     resource_external_id: str
@@ -475,17 +477,17 @@ async def merge_inherits_access(rows: list[InheritsAccessRow], *, batch_size: in
     await _run_batched_query(query, rows, batch_size=batch_size)
 
 
-async def merge_group_scope_permissions(
-    rows: list[GroupScopePermissionEdgeRow],
+async def merge_connection_scope_permissions(
+    rows: list[ConnectionScopePermissionEdgeRow],
     *,
     batch_size: int = PERMISSION_BATCH_SIZE,
 ) -> None:
-    """Group -> Scope grants on every record of an object (org-wide defaults on All Internal Users)."""
+    """AppConnection -> Scope grants: everyone in the connection has this on every record (org-wide default)."""
     query = """
     UNWIND $rows AS row
-    MATCH (group:Group {external_id: row.group_external_id})
-    MATCH (scope:Scope {external_id: row.scope_external_id})
-    MERGE (group)-[hp:HAS_PERMISSION {permission: row.permission, extra: row.extra}]->(scope)
+    MATCH (connection:AppConnection {app: row.connection_app, external_id: row.connection_external_id})
+    MATCH (scope:Scope {external_id: row.scope_external_id})-[:BELONGS_TO]->(connection)
+    MERGE (connection)-[hp:HAS_PERMISSION {permission: row.permission, extra: row.extra}]->(scope)
     SET hp.effect = row.effect
     """
     await _run_batched_query(
@@ -504,6 +506,21 @@ async def merge_record_permissions(
     so the edge is keyed on permission and extra (which carries the share row Id), not only its ends."""
     identity_rows = [row for row in rows if row["subject_kind"] == "identity"]
     group_rows = [row for row in rows if row["subject_kind"] == "group"]
+    connection_rows = [row for row in rows if row["subject_kind"] == "connection"]
+
+    if connection_rows:
+        connection_query = """
+        UNWIND $rows AS row
+        MATCH (subject:AppConnection {app: row.subject_app, external_id: row.subject_external_id})
+        MATCH (resource:Resource {external_id: row.resource_external_id})
+        MERGE (subject)-[hp:HAS_PERMISSION {permission: row.permission, extra: row.extra}]->(resource)
+        SET hp.effect = row.effect
+        """
+        await _run_batched_query(
+            connection_query,
+            _record_permission_rows_for_cypher(connection_rows),
+            batch_size=batch_size,
+        )
 
     if identity_rows:
         identity_query = """

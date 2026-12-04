@@ -25,11 +25,11 @@ logger = logging.getLogger(__name__)
 _GROUP_SOQL = """
 SELECT Id, Name, DeveloperName, Type, RelatedId
 FROM Group
-WHERE Type IN ('Regular', 'Queue', 'Role', 'RoleAndSubordinatesInternal', 'Organization')
+WHERE Type IN ('Regular', 'Queue', 'Role', 'RoleAndSubordinatesInternal')
 """
 
-# All Internal Users has no GroupMember rows: Salesforce puts every active internal user in it.
-_INTERNAL_USER_SOQL = "SELECT Id FROM User WHERE IsActive = true AND UserType = 'Standard'"
+# All Internal Users (Type Organization) is the whole org, so the graph uses the AppConnection for it, not a group.
+_ORGANIZATION_GROUP_SOQL = "SELECT Id FROM Group WHERE Type = 'Organization'"
 
 _GROUP_MEMBER_SOQL = """
 SELECT Id, GroupId, UserOrGroupId
@@ -38,7 +38,6 @@ FROM GroupMember
 
 
 ROLE_GROUP_TYPE = "Role"
-ORGANIZATION_GROUP_TYPE = "Organization"
 ROLE_AND_SUBORDINATES_GROUP_TYPES = frozenset({"RoleAndSubordinates", "RoleAndSubordinatesInternal"})
 
 
@@ -51,8 +50,6 @@ def _group_kind(group_type: str) -> str:
         return "role"
     if group_type in ROLE_AND_SUBORDINATES_GROUP_TYPES:
         return "role_and_subordinates"
-    if group_type == ORGANIZATION_GROUP_TYPE:
-        return "organization"
     return "other"
 
 
@@ -100,24 +97,9 @@ def build_group_member_rows(
     return rows
 
 
-def build_organization_member_rows(
-    groups: list[dict[str, Any]],
-    internal_users: list[dict[str, Any]],
-    known_user_ids: set[str],
-) -> list[MemberOfRow]:
-    """Every active internal user -> the All Internal Users group."""
-    return [
-        MemberOfRow(
-            member_kind="identity",
-            member_external_id=str(user["Id"]),
-            member_app=SALESFORCE_APP,
-            group_external_id=str(group["Id"]),
-        )
-        for group in groups
-        if group.get("Type") == ORGANIZATION_GROUP_TYPE
-        for user in internal_users
-        if str(user["Id"]) in known_user_ids
-    ]
+def fetch_organization_group_ids(sf: Salesforce) -> set[str]:
+    """Id of All Internal Users: a share to it is a share to the whole org (the AppConnection)."""
+    return {str(row["Id"]) for row in query_all(sf, _ORGANIZATION_GROUP_SOQL)}
 
 
 async def ingest_groups(
@@ -137,7 +119,6 @@ async def ingest_groups(
         known_user_ids=known_user_ids,
         known_group_ids=known_group_ids,
     )
-    member_rows += build_organization_member_rows(groups, query_all(sf, _INTERNAL_USER_SOQL), known_user_ids)
     await merge_member_of(member_rows)
     groups_by_name = {row["name"]: row["external_id"] for row in group_rows}
     logger.info("merged_groups count=%s member_edges=%s", len(group_rows), len(member_rows))

@@ -83,7 +83,7 @@ async def fetch_org(
     await ingest_setup_access(sf, connection=connection)
 
     logger.info("ingest_org_wide_defaults tenant_id=%s", tenant_id)
-    sharing_models = await ingest_org_wide_defaults(sf, scopes_by_name=scopes_by_name)
+    sharing_models = await ingest_org_wide_defaults(sf, connection=connection, scopes_by_name=scopes_by_name)
 
     logger.info("ingest_master_detail tenant_id=%s", tenant_id)
     await ingest_master_detail(sf, sharing_models=sharing_models, scopes_by_name=scopes_by_name)

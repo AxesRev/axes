@@ -100,7 +100,7 @@ def build_setup_permission_extra(*, entity_type: str, entity_id: str) -> dict[st
 
 
 def build_org_wide_default_extra(sharing_model: str) -> dict[str, object]:
-    """Return serialized extra for an org-wide default: every internal user has this on every record."""
+    """Return serialized extra for an org-wide default: everyone in the org has this on every record."""
     return SalesforcePermissionExtra(access_type="all_records", sharing_model=sharing_model).model_dump()
 
 
@@ -148,11 +148,10 @@ class SalesforceGroupExtra(BaseModel):
     """Optional shape stored on Group.extra for Salesforce-backed groups.
 
     ``role``: users whose role is exactly ``role_id``. ``role_and_subordinates``: that role and every role below it.
-    ``organization``: All Internal Users, every active internal (Standard) user.
     ``queue``: a queue; its members see and take the records the queue owns.
     """
 
-    kind: Literal["public_group", "queue", "role", "role_and_subordinates", "organization", "other"]
+    kind: Literal["public_group", "queue", "role", "role_and_subordinates", "other"]
     role_id: str | None = None
     """UserRole Id (Group.RelatedId) for role and role_and_subordinates groups."""
 

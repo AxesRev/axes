@@ -9,7 +9,7 @@ from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceMalformedRequest
 
 from integrations.salesforce.client import describe_name_field, describe_sobject_field_names, query_all
-from integrations.salesforce.ingestion.groups import ensure_groups_for_ids
+from integrations.salesforce.ingestion.groups import ensure_groups_for_ids, fetch_organization_group_ids
 from integrations.salesforce.ingestion.ownership import (
     owner_permission_edge_from_record,
     resource_row_from_owned_record,
@@ -248,6 +248,14 @@ async def ingest_record_access(
             else:
                 referenced_group_ids.add(edge["subject_external_id"])
         logger.info("owned_records sobject=%s records=%s", sobject, len(records))
+
+    # A share to All Internal Users is a share to the whole org: the connection holds it, not a group.
+    organization_group_ids = fetch_organization_group_ids(sf)
+    for edge in edges:
+        if edge["subject_kind"] == "group" and edge["subject_external_id"] in organization_group_ids:
+            edge["subject_kind"] = "connection"
+            edge["subject_external_id"] = connection["external_id"]
+    referenced_group_ids -= organization_group_ids
 
     managers_by_user: dict[str, set[str]] = {}
     for row in fetch_manager_of_rows(sf):

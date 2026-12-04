@@ -19,7 +19,7 @@ WITH rt, collect(r) AS resources
 WITH [rt] + resources AS targets
 UNWIND targets AS target
 MATCH (subject)-[hp:HAS_PERMISSION]->(target)
-WHERE (subject:Profile OR subject:Group)
+WHERE (subject:Profile OR subject:Group OR subject:AppConnection)
   AND coalesce(hp.effect, 'grant') <> 'mute'
   AND (size($permissions) = 0 OR hp.permission IN $permissions)
 OPTIONAL MATCH (assigned_group:Group)-[:ASSIGNED_PROFILE]->(subject)
@@ -35,7 +35,8 @@ RETURN
   target.external_id AS target_external_id,
   hp.permission AS permission,
   hp.extra AS extra,
-  CASE WHEN subject:Profile THEN 'profile' ELSE 'group' END AS subject_kind,
+  CASE WHEN subject:Profile THEN 'profile' WHEN subject:AppConnection THEN 'connection' ELSE 'group' END
+    AS subject_kind,
   subject.name AS subject_name,
   subject.external_id AS subject_external_id,
   subject.extra AS subject_extra,
@@ -89,6 +90,9 @@ def _access_type(extra: Any) -> str:
             return ""
     return _text(payload.get("access_type")) if isinstance(payload, dict) else ""
 
+
+EVERYONE_ATTACH = "everyone in the app already has it:"
+"""A way held by the app connection: every user of the app holds it, the requester included."""
 
 _PROFILE_ATTACH_BY_KIND = {
     "profile": "assign profile",
@@ -161,6 +165,8 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
             continue
         if subject_kind == "profile":
             attach = _profile_attach(row.get("subject_extra"))
+        elif subject_kind == "connection":
+            attach = EVERYONE_ATTACH
         else:
             attach = _group_attach(row.get("subject_extra"))
         add(
@@ -303,7 +309,8 @@ def _requirement_label(req: dict[str, Any]) -> str:
 def _format_way(way: dict[str, Any], held: set[str]) -> str:
     perm = f"{way['permission']} ({way['extra_note']})" if way.get("extra_note") else way["permission"]
     via = f" [{way['via']}]" if way.get("via") else ""
-    already = " [REQUESTER ALREADY HOLDS THIS]" if way["subject_external_id"] in held else ""
+    holds = way["subject_external_id"] in held or way["attach"] == EVERYONE_ATTACH
+    already = " [REQUESTER ALREADY HOLDS THIS]" if holds else ""
     return f'    - {way["attach"]} "{way["subject_name"]}" ({way["subject_external_id"]}), {perm}{via}{already}'
 
 
@@ -336,7 +343,7 @@ def format_grant_requirements(requirements: list[dict[str, Any]], held: set[str]
     lines.append("Pick the most fitting existing way over creating new grant edges.")
     for index, req in enumerate(requirements, start=1):
         ways = req.get("ways") or []
-        met = any(way["subject_external_id"] in held for way in ways)
+        met = any(way["subject_external_id"] in held or way["attach"] == EVERYONE_ATTACH for way in ways)
         status = " [ALREADY MET: the requester holds one of these ways]" if met else ""
         prefix = f"Requirement {index} of {len(requirements)}: " if len(requirements) > 1 else "Requirement: "
         lines.append(f"{prefix}{_requirement_label(req)}{status}")
