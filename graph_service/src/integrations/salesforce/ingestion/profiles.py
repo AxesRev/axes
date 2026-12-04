@@ -25,6 +25,14 @@ _PERMISSION_SET_GROUP_SOQL = "SELECT Id, MasterLabel, Description FROM Permissio
 _GROUP_COMPONENT_SOQL = "SELECT Id, PermissionSetGroupId, PermissionSetId FROM PermissionSetGroupComponent"
 
 
+_ATTACH_LABEL_BY_KIND = {
+    "profile": "assign profile",
+    "permission_set": "assign permission set",
+    "muting_permission_set": "assign permission set",
+    "permission_set_group": "assign permission set group",
+}
+
+
 def _profile_row(
     *,
     external_id: str,
@@ -45,6 +53,8 @@ def _profile_row(
         external_id=external_id,
         name=name,
         description=description,
+        attach_label=_ATTACH_LABEL_BY_KIND[kind],
+        activation_required=session_activation_required,
         extra=extra.model_dump(),
         connection_app=connection["app"],
         connection_external_id=connection["external_id"],

@@ -47,6 +47,13 @@ def _group_kind(group_type: str) -> str:
     return "other"
 
 
+# Role groups follow the user's role, so joining one means a role change.
+_ATTACH_LABEL_BY_KIND = {
+    "role": "change the user's role to",
+    "role_and_subordinates": "change the user's role to this role or one below it:",
+}
+
+
 def group_row_from_record(group: dict[str, Any], *, connection: ConnectionRef) -> GroupRow:
     group_type = str(group.get("Type") or "Regular")
     kind = _group_kind(group_type)
@@ -57,6 +64,7 @@ def group_row_from_record(group: dict[str, Any], *, connection: ConnectionRef) -
         external_id=str(group["Id"]),
         name=str(group.get("DeveloperName") or group.get("Name") or group["Id"]),
         description=str(group.get("Name") or ""),
+        attach_label=_ATTACH_LABEL_BY_KIND.get(kind, "add to group"),
         extra=extra.model_dump(),
         connection_app=connection["app"],
         connection_external_id=connection["external_id"],

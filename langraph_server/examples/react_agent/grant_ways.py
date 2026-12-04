@@ -39,7 +39,8 @@ RETURN
     AS subject_kind,
   subject.name AS subject_name,
   subject.external_id AS subject_external_id,
-  subject.extra AS subject_extra,
+  subject.attach_label AS subject_attach_label,
+  subject.activation_required AS activation_required,
   assigned_groups
 ORDER BY target_kind, target.name, permission, subject_kind, subject.name
 """
@@ -94,43 +95,16 @@ def _access_type(extra: Any) -> str:
 EVERYONE_ATTACH = "everyone in the app already has it:"
 """A way held by the app connection: every user of the app holds it, the requester included."""
 
-_PROFILE_ATTACH_BY_KIND = {
-    "profile": "assign profile",
-    "permission_set": "assign permission set",
-    "permission_set_group": "assign permission set group",
-}
 
-
-def _profile_attach(extra: Any) -> str:
-    """Profile nodes are profiles, permission sets or permission set groups; each is assigned differently."""
-    payload = extra
-    if isinstance(extra, str) and extra.strip():
-        try:
-            payload = json.loads(extra)
-        except json.JSONDecodeError:
-            return "assign profile"
-    if not isinstance(payload, dict):
-        return "assign profile"
-    attach = _PROFILE_ATTACH_BY_KIND.get(_text(payload.get("kind")), "assign profile")
-    if payload.get("session_activation_required"):
+def _attach(row: dict[str, Any]) -> str:
+    """How the requester would get the subject, from the node's attach_label (written by each app's ingestion)."""
+    if row.get("subject_kind") == "connection":
+        return EVERYONE_ATTACH
+    default = "assign profile" if row.get("subject_kind") == "profile" else "add to group"
+    attach = _text(row.get("subject_attach_label")) or default
+    if row.get("activation_required"):
         attach += " (applies only in a session where it is activated)"
     return attach
-
-
-def _group_attach(extra: Any) -> str:
-    """How a user gets into a group: role groups follow the user's role, so joining one means a role change."""
-    payload = extra
-    if isinstance(extra, str) and extra.strip():
-        try:
-            payload = json.loads(extra)
-        except json.JSONDecodeError:
-            return "add to group"
-    kind = _text(payload.get("kind")) if isinstance(payload, dict) else ""
-    if kind == "role":
-        return "change the user's role to"
-    if kind == "role_and_subordinates":
-        return "change the user's role to this role or one below it:"
-    return "add to group"
 
 
 def _map_list(value: Any) -> list[dict[str, Any]]:
@@ -163,12 +137,7 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
         subject_external_id = _text(row.get("subject_external_id"))
         if not target_kind or not permission or not subject_kind:
             continue
-        if subject_kind == "profile":
-            attach = _profile_attach(row.get("subject_extra"))
-        elif subject_kind == "connection":
-            attach = EVERYONE_ATTACH
-        else:
-            attach = _group_attach(row.get("subject_extra"))
+        attach = _attach(row)
         add(
             GrantWay(
                 target_kind=target_kind,

@@ -92,6 +92,8 @@ class GroupRow(TypedDict):
     external_id: str
     name: str
     description: str
+    attach_label: str
+    """How a user gets into the group, as an instruction: "add to team", "change the user's role to"."""
     extra: dict[str, object]
     connection_app: str
     connection_external_id: str
@@ -102,6 +104,10 @@ class ProfileRow(TypedDict):
     external_id: str
     name: str
     description: str
+    attach_label: str
+    """How a user gets the profile, as an instruction: "assign permission set", "assign role"."""
+    activation_required: bool
+    """Assigned users hold it only once they activate it (in a session, say), not all the time."""
     extra: dict[str, object]
     connection_app: str
     connection_external_id: str
@@ -259,7 +265,7 @@ async def merge_groups(rows: list[GroupRow]) -> None:
     query = """
     UNWIND $rows AS row
     MERGE (g:Group {external_id: row.external_id})
-    SET g.name = row.name, g.description = row.description, g.extra = row.extra
+    SET g.name = row.name, g.description = row.description, g.attach_label = row.attach_label, g.extra = row.extra
     WITH g, row
     MATCH (c:AppConnection {app: row.connection_app, external_id: row.connection_external_id})
     MERGE (g)-[:BELONGS_TO]->(c)
@@ -271,7 +277,8 @@ async def merge_profiles(rows: list[ProfileRow]) -> None:
     query = """
     UNWIND $rows AS row
     MERGE (p:Profile {app: row.app, external_id: row.external_id})
-    SET p.name = row.name, p.description = row.description, p.extra = row.extra
+    SET p.name = row.name, p.description = row.description, p.attach_label = row.attach_label,
+        p.activation_required = row.activation_required, p.extra = row.extra
     WITH p, row
     MATCH (c:AppConnection {app: row.connection_app, external_id: row.connection_external_id})
     MERGE (p)-[:BELONGS_TO]->(c)

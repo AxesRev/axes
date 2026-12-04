@@ -41,8 +41,17 @@ VERTEX_TYPES: tuple[VertexType, ...] = (
         ("kind",),
     ),
     VertexType("Resource", "A concrete record or repository", ("uri", "kind")),
-    VertexType("Profile", "Salesforce profile, permission set or permission set group", ("description", "extra")),
-    VertexType("Group", "Salesforce role/public group/queue or GitHub team", ("description", "extra")),
+    VertexType(
+        "Profile",
+        "A bundle of permissions that is assigned (Salesforce profile, permission set or permission set group). "
+        "attach_label says how a user gets it; activation_required means assigned users hold it only once activated",
+        ("description", "attach_label", "activation_required", "extra"),
+    ),
+    VertexType(
+        "Group",
+        "Salesforce role/public group/queue or GitHub team; attach_label says how a user gets into it",
+        ("description", "attach_label", "extra"),
+    ),
     VertexType("AppIdentity", "A user account inside one app", ("kind", "extra")),
     VertexType("Identity", "A person across apps, keyed by lowercased email in external_id", ("kind",)),
 )

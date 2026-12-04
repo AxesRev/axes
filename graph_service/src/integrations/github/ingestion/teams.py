@@ -47,6 +47,7 @@ def group_row_from_record(record: TeamRecord, *, connection: ConnectionRef) -> G
         external_id=str(record.team_id),
         name=record.slug,
         description=record.description or record.name,
+        attach_label="add to team",
         extra={},
         connection_app=connection["app"],
         connection_external_id=connection["external_id"],

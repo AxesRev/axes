@@ -273,6 +273,7 @@ def fetch_repo_access(
                     external_id=str(team.id),
                     name=team.slug,
                     description=team.description or team.name,
+                    attach_label="add to team",
                     extra={},
                     connection_app=connection["app"],
                     connection_external_id=connection["external_id"],
