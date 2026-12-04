@@ -257,7 +257,8 @@ def build_grant_requirements(
     """
 
     def ways_for(target_ids: list[str]) -> list[GrantWay]:
-        return [way for way in ways if way.target_external_id in target_ids]
+        # related_records: a record's level on its child records (AccountShare.ContactAccessLevel), not on the record
+        return [way for way in ways if way.target_external_id in target_ids and way.access_type != "related_records"]
 
     # A way on the scope that covers every record of it (org-wide default) is record access, not object access.
     all_records = [way for way in ways_for([scope_external_id]) if way.access_type == "all_records"]

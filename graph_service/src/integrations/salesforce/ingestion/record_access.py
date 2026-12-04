@@ -60,6 +60,29 @@ def fetch_record_names(sf: Salesforce, sobject: str, record_ids: list[str]) -> d
     return names
 
 
+def related_permission_edges_from_share_access(access: NormalizedShareAccess) -> list[RecordPermissionEdgeRow]:
+    """One edge per child object level on the row (AccountShare: Contact, Opportunity, Case), on the parent record."""
+    return [
+        RecordPermissionEdgeRow(
+            subject_kind=access.subject.kind,
+            subject_external_id=access.subject.external_id,
+            subject_app=SALESFORCE_APP,
+            resource_external_id=access.record_id,
+            permission=level,
+            effect=PERMISSION_EFFECT_GRANT,
+            extra=build_record_permission_extra(
+                record_id=access.record_id,
+                row_cause=access.row_cause,
+                access_level=level,
+                share_id=access.share_id,
+                share_object=access.share_object,
+                related_object=related_object,
+            ),
+        )
+        for related_object, level in access.related_access_levels
+    ]
+
+
 def record_permission_edge_from_share_access(access: NormalizedShareAccess) -> RecordPermissionEdgeRow:
     return RecordPermissionEdgeRow(
         subject_kind=access.subject.kind,
@@ -117,7 +140,7 @@ def build_hierarchy_edges(
     """
     derived: list[RecordPermissionEdgeRow] = []
     for edge in edges:
-        if edge["subject_kind"] != "identity":
+        if edge["subject_kind"] != "identity" or edge["extra"].get("access_type") != "record":
             continue
         record_id = edge["resource_external_id"]
         if sobject_by_record.get(record_id, "").endswith("__c"):
@@ -180,6 +203,7 @@ async def ingest_record_access(
                     share_object_name=shape.share_object_name,
                     parent_id_field=shape.parent_id_field,
                     access_level_field=shape.access_level_field,
+                    related_access_fields=shape.related_access_fields,
                 ),
             )
         except SalesforceMalformedRequest as exc:
@@ -193,6 +217,7 @@ async def ingest_record_access(
                 target_sobject=target_sobject,
                 parent_id_field=shape.parent_id_field,
                 access_level_field=shape.access_level_field,
+                related_access_fields=shape.related_access_fields,
             )
             if access is None:
                 continue
@@ -202,6 +227,7 @@ async def ingest_record_access(
                 connection=connection,
             )
             edges.append(record_permission_edge_from_share_access(access))
+            edges.extend(related_permission_edges_from_share_access(access))
             if access.subject.kind == "identity":
                 referenced_user_ids.add(access.subject.external_id)
             else:

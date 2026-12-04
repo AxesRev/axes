@@ -13,7 +13,8 @@ _USER_CONTEXT_GRAPH_TAIL = """
 OPTIONAL MATCH (u)-[:MEMBER_OF]->(g:Group)
 OPTIONAL MATCH (u)-[:MEMBER_OF]->(child:Group)-[:MEMBER_OF*1..5]->(ag:Group)
 OPTIONAL MATCH (u)-[p:HAS_PERMISSION]->(target)
-WHERE target:Resource OR target:Scope OR target:Group
+WHERE (target:Resource OR target:Scope OR target:Group)
+  AND NOT coalesce(p.extra, '') CONTAINS '"access_type": "related_records"'
 OPTIONAL MATCH (target)-[:BELONGS_TO]->(owner:AppConnection)
 OPTIONAL MATCH (u)-[:ASSIGNED_PROFILE]->(pr:Profile)
 RETURN u.app AS app,

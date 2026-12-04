@@ -46,6 +46,7 @@ OPTIONAL MATCH (peer)-[d:HAS_PERMISSION]->(r)
 WHERE r.external_id IN $target_ids
   AND d.permission = $permission
   AND coalesce(d.effect, 'grant') <> 'mute'
+  AND NOT coalesce(d.extra, '') CONTAINS '"access_type": "related_records"'
 WITH peer_id, collect(DISTINCT p.external_id) AS ps, collect(DISTINCT g.external_id) AS gs,
      collect(DISTINCT r.external_id) AS rs
 RETURN peer_id, ps + gs + rs AS held

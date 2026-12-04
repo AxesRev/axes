@@ -46,7 +46,8 @@ class SalesforcePermissionExtra(BaseModel):
 class SalesforceRecordPermissionExtra(BaseModel):
     """Shape stored on HAS_PERMISSION.extra for record-level Share access."""
 
-    access_type: Literal["record"] = "record"
+    access_type: Literal["record", "related_records"] = "record"
+    """``related_records``: the share row's level on the record's child records of ``related_object``."""
     record_id: str
     row_cause: str
     access_level: str
@@ -54,6 +55,8 @@ class SalesforceRecordPermissionExtra(BaseModel):
     """Id of the Share row (None for ownership)."""
     share_object: str | None = None
     """Share table the row is in, e.g. AccountShare (None for ownership)."""
+    related_object: str | None = None
+    """For ``related_records``: the child object, e.g. Contact for AccountShare.ContactAccessLevel."""
     via_user_id: str | None = None
     """For row_cause RoleHierarchy: the user below in the role hierarchy whose access this copies."""
 
@@ -97,9 +100,12 @@ def build_record_permission_extra(
     access_level: str,
     share_id: str,
     share_object: str,
+    related_object: str | None = None,
 ) -> dict[str, object]:
-    """Return serialized extra payload for record-level Share access."""
+    """Return serialized extra payload for record-level Share access (or its level on related child records)."""
     return SalesforceRecordPermissionExtra(
+        access_type="related_records" if related_object else "record",
+        related_object=related_object,
         record_id=record_id,
         row_cause=row_cause,
         access_level=access_level,

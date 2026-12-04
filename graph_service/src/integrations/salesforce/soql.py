@@ -80,15 +80,16 @@ def build_share_table_soql(
     share_object_name: str,
     parent_id_field: str,
     access_level_field: str,
+    related_access_fields: tuple[str, ...] = (),
 ) -> str:
     validated_share_object = validate_share_object_api_name(share_object_name)
     parent_field = validate_field_name(parent_id_field)
-    access_field = validate_field_name(access_level_field)
+    access_fields = [validate_field_name(access_level_field), *(validate_field_name(f) for f in related_access_fields)]
     return (
         "SELECT Id, "  # nosec B608
         + parent_field
         + ", UserOrGroupId, RowCause, "
-        + access_field
+        + ", ".join(access_fields)
         + " FROM "
         + validated_share_object
     )
