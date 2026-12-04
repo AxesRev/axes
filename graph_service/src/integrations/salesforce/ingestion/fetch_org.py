@@ -10,6 +10,7 @@ from integrations.salesforce.client import make_salesforce_client
 from integrations.salesforce.ingestion.assignments import ingest_assignments
 from integrations.salesforce.ingestion.field_schema import cache_field_schema
 from integrations.salesforce.ingestion.groups import ingest_groups
+from integrations.salesforce.ingestion.master_detail import ingest_master_detail
 from integrations.salesforce.ingestion.org_connection import upsert_connection
 from integrations.salesforce.ingestion.org_wide_defaults import ingest_org_wide_defaults
 from integrations.salesforce.ingestion.permissions import ingest_permissions
@@ -78,7 +79,10 @@ async def fetch_org(
     await ingest_system_permissions(sf, connection=connection)
 
     logger.info("ingest_org_wide_defaults tenant_id=%s", tenant_id)
-    await ingest_org_wide_defaults(sf, scopes_by_name=scopes_by_name)
+    sharing_models = await ingest_org_wide_defaults(sf, scopes_by_name=scopes_by_name)
+
+    logger.info("ingest_master_detail tenant_id=%s", tenant_id)
+    await ingest_master_detail(sf, sharing_models=sharing_models, scopes_by_name=scopes_by_name)
 
     if not skip_record_access:
         logger.info("ingest_record_access tenant_id=%s", tenant_id)

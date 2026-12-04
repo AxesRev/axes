@@ -77,6 +77,13 @@ EDGE_TYPES: tuple[EdgeType, ...] = (
         (("AppIdentity", "Group"), ("Group", "Group"), ("Profile", "Profile")),
         "Membership: user in group, child team in parent team, permission set in permission set group",
     ),
+    EdgeType(
+        "INHERITS_ACCESS_FROM",
+        (("Scope", "Scope"),),
+        "Records of the child scope have no grants of their own: access to one follows access to its parent record "
+        "through the field (Salesforce master-detail, sharing controlled by parent)",
+        ("field",),
+    ),
     EdgeType("ASSIGNED_PROFILE", (("AppIdentity", "Profile"), ("Group", "Profile")), "Profile assignment"),
     EdgeType("HAS_PROFILE", (("Identity", "AppIdentity"),), "Person to their app accounts"),
     EdgeType("MANAGER_OF", (("AppIdentity", "AppIdentity"),), "Manager to direct report"),

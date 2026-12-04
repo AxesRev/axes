@@ -121,6 +121,12 @@ class ProfilePermissionEdgeRow(TypedDict):
     extra: dict[str, object]
 
 
+class InheritsAccessRow(TypedDict):
+    child_scope_external_id: str
+    parent_scope_external_id: str
+    field: str
+
+
 class GroupScopePermissionEdgeRow(TypedDict):
     group_external_id: str
     scope_external_id: str
@@ -454,6 +460,16 @@ async def merge_profile_permissions(
         _profile_permission_rows_for_cypher(rows),
         batch_size=batch_size,
     )
+
+
+async def merge_inherits_access(rows: list[InheritsAccessRow], *, batch_size: int = PERMISSION_BATCH_SIZE) -> None:
+    query = """
+    UNWIND $rows AS row
+    MATCH (child:Scope {external_id: row.child_scope_external_id})
+    MATCH (parent:Scope {external_id: row.parent_scope_external_id})
+    MERGE (child)-[ia:INHERITS_ACCESS_FROM {field: row.field}]->(parent)
+    """
+    await _run_batched_query(query, rows, batch_size=batch_size)
 
 
 async def merge_group_scope_permissions(
