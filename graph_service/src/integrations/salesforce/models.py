@@ -52,6 +52,8 @@ class SalesforceRecordPermissionExtra(BaseModel):
     """Id of the Share row (None for ownership)."""
     share_object: str | None = None
     """Share table the row is in, e.g. AccountShare (None for ownership)."""
+    via_user_id: str | None = None
+    """For row_cause RoleHierarchy: the user below in the role hierarchy whose access this copies."""
 
 
 def build_object_permission_extra() -> dict[str, object]:
@@ -96,6 +98,16 @@ def build_record_permission_extra(
         access_level=access_level,
         share_id=share_id,
         share_object=share_object,
+    ).model_dump()
+
+
+def build_hierarchy_permission_extra(*, record_id: str, access_level: str, via_user_id: str) -> dict[str, object]:
+    """Return serialized extra for access a manager gets from a user below them in the role hierarchy."""
+    return SalesforceRecordPermissionExtra(
+        record_id=record_id,
+        row_cause="RoleHierarchy",
+        access_level=access_level,
+        via_user_id=via_user_id,
     ).model_dump()
 
 

@@ -156,6 +156,11 @@ def build_role_group_member_rows(
     return rows
 
 
+def fetch_manager_of_rows(sf: Salesforce) -> list[ManagerOfRow]:
+    """Manager -> report pairs from the role tree (every user in a higher role manages those below)."""
+    return build_manager_of_rows_from_role_tree(query_all(sf, _USER_SOQL), query_all(sf, _ROLE_SOQL))
+
+
 async def ingest_roles(
     sf: Salesforce,
     *,
