@@ -8,14 +8,8 @@ from typing import Any
 from common.graph_schema import SCOPE_KIND_OBJECT
 from simple_salesforce import Salesforce
 
+from integrations.core.graph_writer import ConnectionRef, ResourceRow, ScopeRow, merge_scopes, scope_external_id
 from integrations.salesforce.client import describe_global, query_all
-from integrations.salesforce.ingestion.shared import (
-    ConnectionRef,
-    ResourceRow,
-    ScopeRow,
-    merge_scopes,
-    scope_external_id,
-)
 
 logger = logging.getLogger(__name__)
 

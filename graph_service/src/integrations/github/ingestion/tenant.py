@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from integrations.github.ingestion.shared import TenantRow, merge_tenants
+from integrations.core.graph_writer import TenantRow, merge_tenants
 
 logger = logging.getLogger(__name__)
 

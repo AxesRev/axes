@@ -9,15 +9,15 @@ from urllib.parse import quote
 from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceError
 
-from integrations.salesforce.client import describe_global, query_all
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
+from integrations.core.graph_writer import (
     AppConnectionRow,
     ConnectionRef,
     ConnectionTenantRow,
     merge_app_connections,
     merge_connections_belong_to_tenants,
 )
+from integrations.salesforce.client import describe_global, query_all
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceConnectionExtra, SalesforceRestrictionRule
 
 logger = logging.getLogger(__name__)

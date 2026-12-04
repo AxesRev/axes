@@ -7,14 +7,10 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
+from integrations.core.graph_writer import AssignedProfileRow, ConnectionRef, merge_assigned_profile
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ids import graph_subject_from_user_or_group_id
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    AssignedProfileRow,
-    ConnectionRef,
-    merge_assigned_profile,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 
 logger = logging.getLogger(__name__)
 

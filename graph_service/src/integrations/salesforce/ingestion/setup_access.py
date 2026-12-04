@@ -16,6 +16,14 @@ from common.permissions import PERMISSION_ENABLED
 from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceError
 
+from integrations.core.graph_writer import (
+    ConnectionRef,
+    PermissionRow,
+    ScopeRow,
+    merge_permissions,
+    merge_scopes,
+    scope_external_id,
+)
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ingestion.permissions import (
     fetch_muting_profile_ids,
@@ -23,15 +31,7 @@ from integrations.salesforce.ingestion.permissions import (
     permission_effect,
     remap_parent_to_profile,
 )
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    ConnectionRef,
-    ProfilePermissionEdgeRow,
-    ScopeRow,
-    merge_profile_permissions,
-    merge_scopes,
-    scope_external_id,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import build_setup_permission_extra
 
 logger = logging.getLogger(__name__)
@@ -86,9 +86,9 @@ def build_setup_access(
     connection: ConnectionRef,
     names: dict[str, str],
     muting_profile_ids: set[str],
-) -> tuple[list[ScopeRow], list[ProfilePermissionEdgeRow]]:
+) -> tuple[list[ScopeRow], list[PermissionRow]]:
     scopes: dict[str, ScopeRow] = {}
-    edges: list[ProfilePermissionEdgeRow] = []
+    edges: list[PermissionRow] = []
     for row in rows:
         entity_type = str(row.get("SetupEntityType") or "")
         entity_id = str(row.get("SetupEntityId") or "")
@@ -108,10 +108,12 @@ def build_setup_access(
         )
         profile_id = str(row["ParentId"])
         edges.append(
-            ProfilePermissionEdgeRow(
-                profile_external_id=profile_id,
-                profile_app=SALESFORCE_APP,
-                resource_external_id=scope_id,
+            PermissionRow(
+                subject_kind="profile",
+                subject_app=SALESFORCE_APP,
+                subject_external_id=profile_id,
+                target_kind="scope",
+                target_external_id=scope_id,
                 permission=PERMISSION_ENABLED,
                 effect=permission_effect(profile_id, muting_profile_ids),
                 extra=build_setup_permission_extra(entity_type=entity_type, entity_id=entity_id),
@@ -133,5 +135,5 @@ async def ingest_setup_access(sf: Salesforce, *, connection: ConnectionRef) -> N
         muting_profile_ids=fetch_muting_profile_ids(sf),
     )
     await merge_scopes(scopes)
-    await merge_profile_permissions(edges)
+    await merge_permissions(edges)
     logger.info("merged_setup_access scopes=%s edges=%s", len(scopes), len(edges))

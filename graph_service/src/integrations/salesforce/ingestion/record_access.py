@@ -8,6 +8,7 @@ from common.permissions import PERMISSION_EFFECT_GRANT
 from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceMalformedRequest
 
+from integrations.core.graph_writer import ConnectionRef, PermissionRow, ResourceRow, merge_permissions, merge_resources
 from integrations.salesforce.client import describe_name_field, describe_sobject_field_names, query_all
 from integrations.salesforce.ingestion.groups import ensure_groups_for_ids, fetch_organization_group_ids
 from integrations.salesforce.ingestion.ownership import (
@@ -16,14 +17,7 @@ from integrations.salesforce.ingestion.ownership import (
 )
 from integrations.salesforce.ingestion.resources import resource_row_from_record
 from integrations.salesforce.ingestion.roles import fetch_manager_of_rows
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    ConnectionRef,
-    RecordPermissionEdgeRow,
-    ResourceRow,
-    merge_record_permissions,
-    merge_resources,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.ingestion.users import ensure_identities_for_ids
 from integrations.salesforce.models import build_hierarchy_permission_extra, build_record_permission_extra
 from integrations.salesforce.settings import get_salesforce_settings
@@ -60,14 +54,15 @@ def fetch_record_names(sf: Salesforce, sobject: str, record_ids: list[str]) -> d
     return names
 
 
-def related_permission_edges_from_share_access(access: NormalizedShareAccess) -> list[RecordPermissionEdgeRow]:
+def related_permission_edges_from_share_access(access: NormalizedShareAccess) -> list[PermissionRow]:
     """One edge per child object level on the row (AccountShare: Contact, Opportunity, Case), on the parent record."""
     return [
-        RecordPermissionEdgeRow(
+        PermissionRow(
             subject_kind=access.subject.kind,
             subject_external_id=access.subject.external_id,
             subject_app=SALESFORCE_APP,
-            resource_external_id=access.record_id,
+            target_kind="resource",
+            target_external_id=access.record_id,
             permission=level,
             effect=PERMISSION_EFFECT_GRANT,
             extra=build_record_permission_extra(
@@ -83,12 +78,13 @@ def related_permission_edges_from_share_access(access: NormalizedShareAccess) ->
     ]
 
 
-def record_permission_edge_from_share_access(access: NormalizedShareAccess) -> RecordPermissionEdgeRow:
-    return RecordPermissionEdgeRow(
+def record_permission_edge_from_share_access(access: NormalizedShareAccess) -> PermissionRow:
+    return PermissionRow(
         subject_kind=access.subject.kind,
         subject_external_id=access.subject.external_id,
         subject_app=SALESFORCE_APP,
-        resource_external_id=access.record_id,
+        target_kind="resource",
+        target_external_id=access.record_id,
         permission=access.access_level,
         effect=PERMISSION_EFFECT_GRANT,
         extra=build_record_permission_extra(
@@ -128,30 +124,31 @@ def fetch_owned_records_without_share_table(
 
 
 def build_hierarchy_edges(
-    edges: list[RecordPermissionEdgeRow],
+    edges: list[PermissionRow],
     *,
     sobject_by_record: dict[str, str],
     managers_by_user: dict[str, set[str]],
-) -> list[RecordPermissionEdgeRow]:
+) -> list[PermissionRow]:
     """Users above a user in the role hierarchy get the same access to that user's records and shares.
 
     Salesforce writes no Share rows for this. "Grant Access Using Hierarchies" is always on for standard objects
     and a per-object setting the API does not expose for custom objects, so only standard objects get these edges.
     """
-    derived: list[RecordPermissionEdgeRow] = []
+    derived: list[PermissionRow] = []
     for edge in edges:
         if edge["subject_kind"] != "identity" or edge["extra"].get("access_type") != "record":
             continue
-        record_id = edge["resource_external_id"]
+        record_id = edge["target_external_id"]
         if sobject_by_record.get(record_id, "").endswith("__c"):
             continue
         for manager_id in sorted(managers_by_user.get(edge["subject_external_id"], ())):
             derived.append(
-                RecordPermissionEdgeRow(
+                PermissionRow(
                     subject_kind="identity",
                     subject_external_id=manager_id,
                     subject_app=SALESFORCE_APP,
-                    resource_external_id=record_id,
+                    target_kind="resource",
+                    target_external_id=record_id,
                     permission=edge["permission"],
                     effect=edge["effect"],
                     extra=build_hierarchy_permission_extra(
@@ -178,7 +175,7 @@ async def ingest_record_access(
         logger.info("record_access_allowlist count=%s", len(share_pairs))
 
     instance_rows: dict[str, ResourceRow] = {}
-    edges: list[RecordPermissionEdgeRow] = []
+    edges: list[PermissionRow] = []
     referenced_user_ids: set[str] = set()
     referenced_group_ids: set[str] = set()
 
@@ -239,7 +236,7 @@ async def ingest_record_access(
             edge = owner_permission_edge_from_record(record)
             if edge is None:
                 continue
-            instance_rows[edge["resource_external_id"]] = resource_row_from_owned_record(
+            instance_rows[edge["target_external_id"]] = resource_row_from_owned_record(
                 record, sobject_type=sobject, connection=connection
             )
             edges.append(edge)
@@ -298,7 +295,7 @@ async def ingest_record_access(
         group_ids=referenced_group_ids,
         known_group_ids=known_group_ids,
     )
-    await merge_record_permissions(edges)
+    await merge_permissions(edges)
     logger.info(
         "merged_record_permissions count=%s instances=%s",
         len(edges),

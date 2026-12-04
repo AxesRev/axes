@@ -9,12 +9,8 @@ from github.MainClass import Github
 from github.NamedUser import NamedUser
 from github.Organization import Organization
 
-from integrations.github.ingestion.shared import (
-    GITHUB_APP,
-    AppIdentityRow,
-    ConnectionRef,
-    merge_app_identities,
-)
+from integrations.core.graph_writer import AppIdentityRow, ConnectionRef, merge_app_identities
+from integrations.github.ingestion.shared import GITHUB_APP
 from integrations.github.models import GithubIdentityExtra
 
 logger = logging.getLogger(__name__)

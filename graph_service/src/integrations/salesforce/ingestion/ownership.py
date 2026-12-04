@@ -10,14 +10,10 @@ from typing import Any
 
 from common.permissions import PERMISSION_ALL, PERMISSION_EFFECT_GRANT
 
+from integrations.core.graph_writer import ConnectionRef, PermissionRow, ResourceRow
 from integrations.salesforce.ids import graph_subject_from_user_or_group_id
 from integrations.salesforce.ingestion.resources import resource_row_from_record
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    ConnectionRef,
-    RecordPermissionEdgeRow,
-    ResourceRow,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import build_owner_permission_extra
 
 
@@ -37,7 +33,7 @@ def resource_row_from_owned_record(
     )
 
 
-def owner_permission_edge_from_record(record: dict[str, Any]) -> RecordPermissionEdgeRow | None:
+def owner_permission_edge_from_record(record: dict[str, Any]) -> PermissionRow | None:
     owner_id = record.get("OwnerId")
     record_id = record.get("Id")
     if not owner_id or not record_id:
@@ -46,11 +42,12 @@ def owner_permission_edge_from_record(record: dict[str, Any]) -> RecordPermissio
     if subject is None:
         return None
     record_id_str = str(record_id)
-    return RecordPermissionEdgeRow(
+    return PermissionRow(
         subject_kind=subject.kind,
         subject_external_id=subject.external_id,
         subject_app=SALESFORCE_APP,
-        resource_external_id=record_id_str,
+        target_kind="resource",
+        target_external_id=record_id_str,
         permission=PERMISSION_ALL,  # same level as an Owner row in a Share table
         effect=PERMISSION_EFFECT_GRANT,
         extra=build_owner_permission_extra(record_id=record_id_str),

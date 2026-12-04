@@ -6,12 +6,7 @@ import logging
 
 from common.graph_schema import SCOPE_KIND_OBJECT
 
-from integrations.github.ingestion.shared import (
-    ConnectionRef,
-    ScopeRow,
-    merge_scopes,
-    scope_external_id,
-)
+from integrations.core.graph_writer import ConnectionRef, ScopeRow, merge_scopes, scope_external_id
 
 logger = logging.getLogger(__name__)
 

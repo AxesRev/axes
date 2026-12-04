@@ -7,16 +7,10 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
+from integrations.core.graph_writer import ConnectionRef, GroupRow, MemberOfRow, merge_groups, merge_member_of
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ids import graph_subject_from_user_or_group_id
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    ConnectionRef,
-    GroupRow,
-    MemberOfRow,
-    merge_groups,
-    merge_member_of,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceGroupExtra
 from integrations.salesforce.soql import build_group_by_ids_soql
 
@@ -91,7 +85,9 @@ def build_group_member_rows(
                 member_kind=subject.kind,
                 member_external_id=subject.external_id,
                 member_app=SALESFORCE_APP,
-                group_external_id=group_id,
+                container_kind="group",
+                container_app=SALESFORCE_APP,
+                container_external_id=group_id,
             )
         )
     return rows

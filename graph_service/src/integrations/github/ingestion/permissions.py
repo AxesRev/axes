@@ -6,19 +6,13 @@ import logging
 from dataclasses import dataclass
 from typing import Literal
 
-from common.permissions import PERMISSION_TYPES_BY_APP
+from common.permissions import PERMISSION_EFFECT_GRANT, PERMISSION_TYPES_BY_APP
 from github import GithubException
 from github.MainClass import Github
 from github.Repository import Repository
 
-from integrations.github.ingestion.shared import (
-    ConnectionRef,
-    GroupRow,
-    PermissionEdgeRow,
-    gql_string,
-    merge_groups,
-    merge_resource_permissions,
-)
+from integrations.core.graph_writer import ConnectionRef, GroupRow, PermissionRow, merge_groups, merge_permissions
+from integrations.github.ingestion.shared import GITHUB_APP, gql_string
 from integrations.github.ingestion.users import ensure_identities_for_logins
 
 logger = logging.getLogger(__name__)
@@ -270,6 +264,7 @@ async def ensure_team_external_ids(
                 external_id=str(team.id),
                 name=team.slug,
                 description=team.description or team.name,
+                extra={},
                 connection_app=connection["app"],
                 connection_external_id=connection["external_id"],
             )
@@ -314,7 +309,7 @@ async def ingest_permissions(
             known_external_ids=resolved_teams,
         )
 
-    edge_rows: list[PermissionEdgeRow] = []
+    edge_rows: list[PermissionRow] = []
     for grant in grants:
         if grant.permission not in PERMISSION_TYPES_BY_APP["github"]:
             logger.warning("permissions_unknown_value permission=%s repo=%s", grant.permission, grant.repo_full_name)
@@ -338,15 +333,19 @@ async def ingest_permissions(
                 continue
 
         edge_rows.append(
-            PermissionEdgeRow(
-                subject_kind=grant.subject_kind,
+            PermissionRow(
+                subject_kind="identity" if grant.subject_kind == "user" else "group",
+                subject_app=GITHUB_APP,
                 subject_external_id=subject_external_id,
-                resource_external_id=resource_external_id,
+                target_kind="resource",
+                target_external_id=resource_external_id,
                 permission=grant.permission,
+                effect=PERMISSION_EFFECT_GRANT,
+                extra={},
             )
         )
 
-    await merge_resource_permissions(edge_rows)
+    await merge_permissions(edge_rows)
     logger.info("permissions_merged edges=%s", len(edge_rows))
 
 

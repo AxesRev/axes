@@ -7,14 +7,10 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
+from integrations.core.graph_writer import AppIdentityRow, ConnectionRef, merge_app_identities
 from integrations.identity_correlation import correlate_app_identities_by_email, correlation_row_from_email
 from integrations.salesforce.client import query_all
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    AppIdentityRow,
-    ConnectionRef,
-    merge_app_identities,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceAppIdentityExtra, SalesforceUserPermissionFlag
 from integrations.salesforce.share_objects import validate_field_name
 from integrations.salesforce.soql import build_active_users_soql, build_user_by_ids_soql

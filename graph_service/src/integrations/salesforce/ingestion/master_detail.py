@@ -12,7 +12,7 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
-from integrations.salesforce.ingestion.shared import InheritsAccessRow, merge_inherits_access
+from integrations.core.graph_writer import InheritsAccessRow, merge_inherits_access
 
 logger = logging.getLogger(__name__)
 

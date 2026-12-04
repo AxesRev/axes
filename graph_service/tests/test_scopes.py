@@ -4,10 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from integrations.core.graph_writer import ConnectionRef as GithubConnectionRef
+from integrations.core.graph_writer import ConnectionRef as SalesforceConnectionRef
+from integrations.core.graph_writer import scope_external_id as github_type_id
+from integrations.core.graph_writer import scope_external_id as salesforce_type_id
 from integrations.github.ingestion.repos import resource_row_from_github
 from integrations.github.ingestion.scopes import scope_rows_for_connection
-from integrations.github.ingestion.shared import ConnectionRef as GithubConnectionRef
-from integrations.github.ingestion.shared import scope_external_id as github_type_id
 from integrations.salesforce.ids import GraphSubjectRef
 from integrations.salesforce.ingestion.ownership import resource_row_from_owned_record
 from integrations.salesforce.ingestion.permissions import (
@@ -20,8 +22,6 @@ from integrations.salesforce.ingestion.resources import (
     resource_row_from_record,
     scope_row_from_sobject,
 )
-from integrations.salesforce.ingestion.shared import ConnectionRef as SalesforceConnectionRef
-from integrations.salesforce.ingestion.shared import scope_external_id as salesforce_type_id
 from integrations.salesforce.share_objects import NormalizedShareAccess
 
 
@@ -75,7 +75,7 @@ def test_salesforce_object_permissions_target_scope() -> None:
     )
 
     assert {edge["permission"] for edge in edges} == {"read", "create"}
-    assert all(edge["resource_external_id"] == type_id for edge in edges)
+    assert all(edge["target_external_id"] == type_id for edge in edges)
 
 
 @pytest.mark.unit
@@ -96,7 +96,7 @@ def test_salesforce_field_permissions_target_scope() -> None:
     )
 
     assert len(edges) == 1
-    assert edges[0]["resource_external_id"] == type_id
+    assert edges[0]["target_external_id"] == type_id
     assert edges[0]["permission"] == "read"
 
 
@@ -119,8 +119,8 @@ def test_salesforce_record_share_creates_instance_of_type() -> None:
     assert resource["external_id"] == record_id
     assert resource["kind"] == "Campaign"
     assert resource["scope_external_id"] == salesforce_type_id(connection, "Campaign")
-    assert edge["resource_external_id"] == record_id
-    assert edge["resource_external_id"] != resource["scope_external_id"]
+    assert edge["target_external_id"] == record_id
+    assert edge["target_external_id"] != resource["scope_external_id"]
 
 
 @pytest.mark.unit

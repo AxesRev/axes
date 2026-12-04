@@ -7,15 +7,9 @@ from typing import Any, Literal
 
 from simple_salesforce import Salesforce
 
+from integrations.core.graph_writer import ConnectionRef, MemberOfRow, ProfileRow, merge_member_of, merge_profiles
 from integrations.salesforce.client import query_all, query_muting_permission_set_links
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    ConnectionRef,
-    ProfileMemberOfRow,
-    ProfileRow,
-    merge_profile_member_of,
-    merge_profiles,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceProfileExtra
 
 logger = logging.getLogger(__name__)
@@ -57,15 +51,17 @@ def _profile_row(
     )
 
 
-def build_profile_member_of_rows(components: list[dict[str, Any]]) -> list[ProfileMemberOfRow]:
-    rows: list[ProfileMemberOfRow] = []
+def build_profile_member_of_rows(components: list[dict[str, Any]]) -> list[MemberOfRow]:
+    rows: list[MemberOfRow] = []
     for component in components:
         rows.append(
-            ProfileMemberOfRow(
-                child_profile_external_id=str(component["PermissionSetId"]),
-                child_profile_app=SALESFORCE_APP,
-                parent_profile_external_id=str(component["PermissionSetGroupId"]),
-                parent_profile_app=SALESFORCE_APP,
+            MemberOfRow(
+                member_kind="profile",
+                member_app=SALESFORCE_APP,
+                member_external_id=str(component["PermissionSetId"]),
+                container_kind="profile",
+                container_app=SALESFORCE_APP,
+                container_external_id=str(component["PermissionSetGroupId"]),
             )
         )
     return rows
@@ -126,7 +122,7 @@ async def ingest_profiles(
 
     await merge_profiles(rows)
     member_rows = build_profile_member_of_rows(components)
-    await merge_profile_member_of(member_rows)
+    await merge_member_of(member_rows)
     profiles_by_id = {row["external_id"]: row["external_id"] for row in rows}
     logger.info(
         "merged_profiles count=%s profile_member_of=%s",

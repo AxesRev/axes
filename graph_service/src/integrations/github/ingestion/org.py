@@ -7,14 +7,14 @@ import logging
 from github.NamedUser import NamedUser
 from github.Organization import Organization
 
-from integrations.github.ingestion.shared import (
-    GITHUB_APP,
+from integrations.core.graph_writer import (
     AppConnectionRow,
     ConnectionRef,
     ConnectionTenantRow,
     merge_app_connections,
     merge_connections_belong_to_tenants,
 )
+from integrations.github.ingestion.shared import GITHUB_APP
 from integrations.github.models import GithubConnectionExtra
 
 logger = logging.getLogger(__name__)

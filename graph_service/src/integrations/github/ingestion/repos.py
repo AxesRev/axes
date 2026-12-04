@@ -7,13 +7,8 @@ import logging
 from github.Installation import Installation
 from github.Repository import Repository
 
+from integrations.core.graph_writer import ConnectionRef, ResourceRow, merge_resources, scope_external_id
 from integrations.github.ingestion.scopes import GITHUB_SCOPE_REPOSITORY
-from integrations.github.ingestion.shared import (
-    ConnectionRef,
-    ResourceRow,
-    merge_resources,
-    scope_external_id,
-)
 
 logger = logging.getLogger(__name__)
 

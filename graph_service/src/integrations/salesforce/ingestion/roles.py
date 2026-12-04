@@ -12,16 +12,10 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
+from integrations.core.graph_writer import ConnectionRef, ManagerOfRow, MemberOfRow, merge_manager_of, merge_member_of
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ingestion.groups import ROLE_AND_SUBORDINATES_GROUP_TYPES, ROLE_GROUP_TYPE
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    ConnectionRef,
-    ManagerOfRow,
-    MemberOfRow,
-    merge_manager_of,
-    merge_member_of,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +119,9 @@ def build_role_group_member_rows(
                     member_kind="identity",
                     member_external_id=str(user["Id"]),
                     member_app=SALESFORCE_APP,
-                    group_external_id=group_id,
+                    container_kind="group",
+                    container_app=SALESFORCE_APP,
+                    container_external_id=group_id,
                 )
             )
     for role in roles:
@@ -140,7 +136,9 @@ def build_role_group_member_rows(
                     member_kind="group",
                     member_external_id=role_group_id,
                     member_app=SALESFORCE_APP,
-                    group_external_id=subtree_group_id,
+                    container_kind="group",
+                    container_app=SALESFORCE_APP,
+                    container_external_id=subtree_group_id,
                 )
             )
         parent_subtree_group_id = subtree_group_by_role.get(str(role.get("ParentRoleId") or ""))
@@ -150,7 +148,9 @@ def build_role_group_member_rows(
                     member_kind="group",
                     member_external_id=subtree_group_id,
                     member_app=SALESFORCE_APP,
-                    group_external_id=parent_subtree_group_id,
+                    container_kind="group",
+                    container_app=SALESFORCE_APP,
+                    container_external_id=parent_subtree_group_id,
                 )
             )
     return rows
