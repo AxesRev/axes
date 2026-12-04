@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from common.permissions import PERMISSION_EFFECT_GRANT, PERMISSION_OWNER
+from common.permissions import PERMISSION_ALL, PERMISSION_EFFECT_GRANT
 
 from integrations.salesforce.ids import graph_subject_from_user_or_group_id
 from integrations.salesforce.ingestion.resources import resource_row_from_record
@@ -51,7 +51,7 @@ def owner_permission_edge_from_record(record: dict[str, Any]) -> RecordPermissio
         subject_external_id=subject.external_id,
         subject_app=SALESFORCE_APP,
         resource_external_id=record_id_str,
-        permission=PERMISSION_OWNER,
+        permission=PERMISSION_ALL,  # same level as an Owner row in a Share table
         effect=PERMISSION_EFFECT_GRANT,
         extra=build_owner_permission_extra(record_id=record_id_str),
     )
