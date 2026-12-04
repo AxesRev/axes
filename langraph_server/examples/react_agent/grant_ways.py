@@ -22,15 +22,9 @@ MATCH (subject)-[hp:HAS_PERMISSION]->(target)
 WHERE (subject:Profile OR subject:Group)
   AND coalesce(hp.effect, 'grant') <> 'mute'
   AND (size($permissions) = 0 OR hp.permission IN $permissions)
-OPTIONAL MATCH (subject)-[:MEMBER_OF]->(parent_profile:Profile)
-WHERE subject:Profile
 OPTIONAL MATCH (assigned_group:Group)-[:ASSIGNED_PROFILE]->(subject)
 WHERE subject:Profile
 WITH target, hp, subject,
-     [p IN collect(DISTINCT parent_profile) WHERE p IS NOT NULL | {
-         name: p.name,
-         external_id: p.external_id
-     }] AS parent_profiles,
      [g IN collect(DISTINCT assigned_group) WHERE g IS NOT NULL | {
          name: g.name,
          external_id: g.external_id
@@ -45,7 +39,6 @@ RETURN
   subject.name AS subject_name,
   subject.external_id AS subject_external_id,
   subject.extra AS subject_extra,
-  parent_profiles,
   assigned_groups
 ORDER BY target_kind, target.name, permission, subject_kind, subject.name
 """
@@ -160,23 +153,8 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
         )
         if subject_kind != "profile":
             continue
-        for parent in _map_list(row.get("parent_profiles")):
-            parent_name = _text(parent.get("name"))
-            parent_id = _text(parent.get("external_id"))
-            add(
-                GrantWay(
-                    target_kind=target_kind,
-                    target_name=target_name or target_external_id,
-                    target_external_id=target_external_id,
-                    permission=permission,
-                    extra_note=extra_note,
-                    access_type=access_type,
-                    attach="assign permission set group",
-                    subject_name=parent_name,
-                    subject_external_id=parent_id,
-                    via=f"contains {subject_name} ({subject_external_id})",
-                )
-            )
+        # A bundle that contains this profile (Salesforce permission set group) is not added from here: the
+        # bundle holds its own HAS_PERMISSION edges, computed with muting, so it is found as a subject itself.
         for group in _map_list(row.get("assigned_groups")):
             group_name = _text(group.get("name"))
             group_id = _text(group.get("external_id"))
