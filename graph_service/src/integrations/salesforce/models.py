@@ -127,3 +127,5 @@ class SalesforceProfileExtra(BaseModel):
     """Optional shape stored on Profile.extra for Salesforce-backed profiles."""
 
     kind: Literal["profile", "permission_set", "permission_set_group", "muting_permission_set"]
+    session_activation_required: bool = False
+    """Permission set that applies only in a session where it was activated (HasActivationRequired), not always."""
