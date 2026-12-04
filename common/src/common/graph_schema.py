@@ -63,10 +63,13 @@ EDGE_TYPES: tuple[EdgeType, ...] = (
         "HAS_PERMISSION",
         (
             ("Profile", "Scope"),
+            ("Group", "Scope"),
             ("Group", "Resource"),
             ("AppIdentity", "Resource"),
         ),
-        "Access grant; permission is the level, effect is 'grant' or 'mute', extra is JSON text",
+        "Access grant; permission is the level, effect is 'grant' or 'mute', extra is JSON text. "
+        "A Group -> Scope edge with access_type 'all_records' gives the group that level on every record of the scope "
+        "(Salesforce org-wide default, held by All Internal Users)",
         ("permission", "effect", "extra"),
     ),
     EdgeType(

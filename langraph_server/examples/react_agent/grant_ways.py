@@ -259,8 +259,11 @@ def build_grant_requirements(
     def ways_for(target_ids: list[str]) -> list[GrantWay]:
         return [way for way in ways if way.target_external_id in target_ids]
 
+    # A way on the scope that covers every record of it (org-wide default) is record access, not object access.
+    all_records = [way for way in ways_for([scope_external_id]) if way.access_type == "all_records"]
+
     def scope_requirements() -> list[GrantRequirement]:
-        scope_ways = ways_for([scope_external_id])
+        scope_ways = [way for way in ways_for([scope_external_id]) if way.access_type != "all_records"]
         whole = [way for way in scope_ways if way.access_type != "field"]
         fields = [way for way in scope_ways if way.access_type == "field"]
         level = next((way.access_type for way in whole if way.access_type), "object")
@@ -279,7 +282,9 @@ def build_grant_requirements(
         return [GrantRequirement("resource", name, targets, permission, "record", ways_for(targets))]
     requirements = scope_requirements()
     for rid, rname in resources:
-        requirements.append(GrantRequirement("resource", rname, [rid], permission, "record", ways_for([rid])))
+        requirements.append(
+            GrantRequirement("resource", rname, [rid], permission, "record", ways_for([rid]) + all_records)
+        )
     return requirements
 
 

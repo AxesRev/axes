@@ -22,10 +22,12 @@ class SalesforcePermissionExtra(BaseModel):
     Field-scoped edges list the affected field API names in ``fields``.
     """
 
-    access_type: Literal["object", "field", "system"]
+    access_type: Literal["object", "field", "system", "all_records"]
     fields: list[str] | None = None
     api_name: str | None = None
     """Salesforce permission field for ``system`` access (e.g. PermissionsApiEnabled)."""
+    sharing_model: str | None = None
+    """For ``all_records``: the object's internal org-wide default (Read, ReadWrite, ReadWriteTransfer, FullAccess)."""
 
     @model_validator(mode="after")
     def validate_fields_for_access_type(self) -> SalesforcePermissionExtra:
@@ -72,6 +74,11 @@ def build_field_permission_extra(*fields: str) -> dict[str, object]:
 def build_system_permission_extra(api_name: str) -> dict[str, object]:
     """Return serialized extra payload for an org-wide system permission (API Enabled, …)."""
     return SalesforcePermissionExtra(access_type="system", api_name=api_name).model_dump()
+
+
+def build_org_wide_default_extra(sharing_model: str) -> dict[str, object]:
+    """Return serialized extra for an org-wide default: every internal user has this on every record."""
+    return SalesforcePermissionExtra(access_type="all_records", sharing_model=sharing_model).model_dump()
 
 
 def build_owner_permission_extra(*, record_id: str) -> dict[str, object]:

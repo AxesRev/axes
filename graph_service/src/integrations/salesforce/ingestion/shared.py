@@ -121,6 +121,14 @@ class ProfilePermissionEdgeRow(TypedDict):
     extra: dict[str, object]
 
 
+class GroupScopePermissionEdgeRow(TypedDict):
+    group_external_id: str
+    scope_external_id: str
+    permission: str
+    effect: str
+    extra: dict[str, object]
+
+
 class RecordPermissionEdgeRow(TypedDict):
     subject_kind: Literal["identity", "group"]
     subject_external_id: str
@@ -444,6 +452,26 @@ async def merge_profile_permissions(
     await _run_batched_query(
         query,
         _profile_permission_rows_for_cypher(rows),
+        batch_size=batch_size,
+    )
+
+
+async def merge_group_scope_permissions(
+    rows: list[GroupScopePermissionEdgeRow],
+    *,
+    batch_size: int = PERMISSION_BATCH_SIZE,
+) -> None:
+    """Group -> Scope grants on every record of an object (org-wide defaults on All Internal Users)."""
+    query = """
+    UNWIND $rows AS row
+    MATCH (group:Group {external_id: row.group_external_id})
+    MATCH (scope:Scope {external_id: row.scope_external_id})
+    MERGE (group)-[hp:HAS_PERMISSION {permission: row.permission, extra: row.extra}]->(scope)
+    SET hp.effect = row.effect
+    """
+    await _run_batched_query(
+        query,
+        [{**row, "extra": json_property(row["extra"])} for row in rows],
         batch_size=batch_size,
     )
 
