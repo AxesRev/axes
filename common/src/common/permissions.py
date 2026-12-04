@@ -41,7 +41,8 @@ PERMISSION_TYPES_BY_APP: dict[str, dict[str, str]] = {
         PERMISSION_VIEW_ALL: "view every record of the object regardless of sharing",
         PERMISSION_MODIFY_ALL: "edit and delete every record of the object regardless of sharing",
         PERMISSION_ALL: "full access to a specific record, like its owner (read, edit, delete, share)",
-        PERMISSION_ENABLED: "have an org-wide system permission such as API Enabled or Export Reports",
+        PERMISSION_ENABLED: "have an org-wide system permission such as API Enabled or Export Reports, or use an app, "
+        "Apex class, Visualforce page, custom permission or connected app",
     },
     "github": {
         GITHUB_PERMISSION_READ: "read and clone the repository",

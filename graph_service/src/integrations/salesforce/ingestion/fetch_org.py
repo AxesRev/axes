@@ -18,6 +18,7 @@ from integrations.salesforce.ingestion.profiles import ingest_profiles
 from integrations.salesforce.ingestion.record_access import ingest_record_access
 from integrations.salesforce.ingestion.resources import ingest_scopes
 from integrations.salesforce.ingestion.roles import ingest_roles
+from integrations.salesforce.ingestion.setup_access import ingest_setup_access
 from integrations.salesforce.ingestion.system_permissions import ingest_system_permissions
 from integrations.salesforce.ingestion.tenant import upsert_tenant
 from integrations.salesforce.ingestion.users import ingest_users
@@ -77,6 +78,9 @@ async def fetch_org(
 
     logger.info("ingest_system_permissions tenant_id=%s", tenant_id)
     await ingest_system_permissions(sf, connection=connection)
+
+    logger.info("ingest_setup_access tenant_id=%s", tenant_id)
+    await ingest_setup_access(sf, connection=connection)
 
     logger.info("ingest_org_wide_defaults tenant_id=%s", tenant_id)
     sharing_models = await ingest_org_wide_defaults(sf, scopes_by_name=scopes_by_name)

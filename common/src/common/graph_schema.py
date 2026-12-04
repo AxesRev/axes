@@ -27,6 +27,7 @@ class EdgeType:
 # Scope.kind values.
 SCOPE_KIND_OBJECT = "object"
 SCOPE_KIND_SYSTEM_PERMISSION = "system_permission"
+SCOPE_KIND_SETUP_ENTITY = "setup_entity"
 
 VERTEX_TYPES: tuple[VertexType, ...] = (
     VertexType("Tenant", "The customer tenant; every AppConnection belongs to it"),
@@ -35,7 +36,8 @@ VERTEX_TYPES: tuple[VertexType, ...] = (
         "Scope",
         "Something access is granted on as a whole, not one record. kind 'object': a record type "
         "(Salesforce object like Account, GitHub repository); kind 'system_permission': an org-wide "
-        "ability with no records (Salesforce 'API Enabled', 'Export Reports')",
+        "ability with no records (Salesforce 'API Enabled', 'Export Reports'); kind 'setup_entity': something "
+        "a user may be allowed to use (Salesforce app, Apex class, Visualforce page, custom permission, connected app)",
         ("kind",),
     ),
     VertexType("Resource", "A concrete record or repository", ("uri", "kind")),

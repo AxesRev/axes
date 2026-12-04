@@ -22,10 +22,13 @@ class SalesforcePermissionExtra(BaseModel):
     Field-scoped edges list the affected field API names in ``fields``.
     """
 
-    access_type: Literal["object", "field", "system", "all_records"]
+    access_type: Literal["object", "field", "system", "all_records", "setup"]
     fields: list[str] | None = None
     api_name: str | None = None
     """Salesforce permission field for ``system`` access (e.g. PermissionsApiEnabled)."""
+    entity_type: str | None = None
+    """For ``setup``: what the scope is (TabSet = app, ApexClass, ApexPage, CustomPermission, ConnectedApplication)."""
+    entity_id: str | None = None
     sharing_model: str | None = None
     """For ``all_records``: the object's internal org-wide default (Read, ReadWrite, ReadWriteTransfer, FullAccess)."""
 
@@ -77,6 +80,11 @@ def build_field_permission_extra(*fields: str) -> dict[str, object]:
 def build_system_permission_extra(api_name: str) -> dict[str, object]:
     """Return serialized extra payload for an org-wide system permission (API Enabled, …)."""
     return SalesforcePermissionExtra(access_type="system", api_name=api_name).model_dump()
+
+
+def build_setup_permission_extra(*, entity_type: str, entity_id: str) -> dict[str, object]:
+    """Return serialized extra for access to a setup entity (app, Apex class, page, custom permission, ...)."""
+    return SalesforcePermissionExtra(access_type="setup", entity_type=entity_type, entity_id=entity_id).model_dump()
 
 
 def build_org_wide_default_extra(sharing_model: str) -> dict[str, object]:
