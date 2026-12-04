@@ -156,6 +156,11 @@ class SalesforceAppIdentityExtra(BaseModel):
     role_id: str | None = None
     role_name: str | None = None
     user_permissions: dict[str, SalesforceUserPermissionFlag] = Field(default_factory=dict)
+    user_license: str | None = None
+    """The user's license (from their profile), e.g. Salesforce, Salesforce Platform, Identity. It caps what they can
+    open: an Identity user cannot open Accounts whatever their permissions."""
+    permission_set_licenses: list[str] = Field(default_factory=list)
+    """Permission set licenses assigned to the user; some permission sets can only be assigned with one."""
 
 
 class SalesforceProfileExtra(BaseModel):
@@ -163,4 +168,6 @@ class SalesforceProfileExtra(BaseModel):
 
     kind: Literal["profile", "permission_set", "permission_set_group", "muting_permission_set"]
     session_activation_required: bool = False
+    license: str | None = None
+    """License the profile or permission set belongs to; it can only be assigned to users with that license."""
     """Permission set that applies only in a session where it was activated (HasActivationRequired), not always."""

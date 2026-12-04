@@ -20,9 +20,9 @@ from integrations.salesforce.models import SalesforceProfileExtra
 
 logger = logging.getLogger(__name__)
 
-_PROFILE_SOQL = "SELECT Id, Name, Description FROM Profile"
+_PROFILE_SOQL = "SELECT Id, Name, Description, UserLicense.Name FROM Profile"
 _PERMISSION_SET_SOQL = """
-SELECT Id, Name, Description, IsOwnedByProfile, HasActivationRequired
+SELECT Id, Name, Description, IsOwnedByProfile, HasActivationRequired, License.Name
 FROM PermissionSet
 WHERE IsOwnedByProfile = false AND Type != 'Group'
 """
@@ -39,8 +39,13 @@ def _profile_row(
     kind: Literal["profile", "permission_set", "permission_set_group", "muting_permission_set"],
     connection: ConnectionRef,
     session_activation_required: bool = False,
+    license_name: str | None = None,
 ) -> ProfileRow:
-    extra = SalesforceProfileExtra(kind=kind, session_activation_required=session_activation_required)
+    extra = SalesforceProfileExtra(
+        kind=kind,
+        session_activation_required=session_activation_required,
+        license=license_name,
+    )
     return ProfileRow(
         app=SALESFORCE_APP,
         external_id=external_id,
@@ -87,6 +92,7 @@ async def ingest_profiles(
                 description=str(profile.get("Description") or ""),
                 kind="profile",
                 connection=connection,
+                license_name=(profile.get("UserLicense") or {}).get("Name"),
             )
         )
     for permission_set in permission_sets:
@@ -104,6 +110,7 @@ async def ingest_profiles(
                 kind=kind,
                 connection=connection,
                 session_activation_required=bool(permission_set.get("HasActivationRequired")),
+                license_name=(permission_set.get("License") or {}).get("Name"),
             )
         )
     for group in permission_set_groups:

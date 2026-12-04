@@ -22,6 +22,7 @@ from integrations.salesforce.soql import build_active_users_soql, build_user_by_
 logger = logging.getLogger(__name__)
 
 _ROLE_SOQL = "SELECT Id, Name, DeveloperName FROM UserRole"
+_PERMISSION_SET_LICENSE_SOQL = "SELECT AssigneeId, PermissionSetLicense.MasterLabel FROM PermissionSetLicenseAssign"
 _USER_PERMISSION_PREFIX = "UserPermissions"
 
 
@@ -89,6 +90,7 @@ def identity_row_from_user(
     connection: ConnectionRef,
     role_name_by_id: dict[str, str],
     permission_fields: list[tuple[str, str]] | None = None,
+    permission_set_licenses: dict[str, list[str]] | None = None,
 ) -> AppIdentityRow:
     role_id = user.get("UserRoleId")
     role_id_str = str(role_id) if role_id else None
@@ -96,6 +98,8 @@ def identity_row_from_user(
         role_id=role_id_str,
         role_name=role_name_by_id.get(role_id_str) if role_id_str else None,
         user_permissions=user_permissions_from_record(user, permission_fields or []),
+        user_license=((user.get("Profile") or {}).get("UserLicense") or {}).get("Name"),
+        permission_set_licenses=(permission_set_licenses or {}).get(str(user["Id"]), []),
     )
     return AppIdentityRow(
         app=SALESFORCE_APP,
@@ -124,6 +128,16 @@ async def _correlate_users(users: list[dict[str, Any]]) -> None:
     await correlate_app_identities_by_email(rows)
 
 
+def fetch_permission_set_licenses(sf: Salesforce) -> dict[str, list[str]]:
+    """User Id -> labels of the permission set licenses assigned to them."""
+    licenses: dict[str, list[str]] = {}
+    for row in query_all(sf, _PERMISSION_SET_LICENSE_SOQL):
+        label = (row.get("PermissionSetLicense") or {}).get("MasterLabel")
+        if row.get("AssigneeId") and label:
+            licenses.setdefault(str(row["AssigneeId"]), []).append(str(label))
+    return {user_id: sorted(labels) for user_id, labels in licenses.items()}
+
+
 async def ingest_users(
     sf: Salesforce,
     *,
@@ -133,12 +147,14 @@ async def ingest_users(
     users = query_all(sf, build_active_users_soql(name for name, _label in permission_fields))
     roles = query_all(sf, _ROLE_SOQL)
     role_name_by_id = _role_name_by_id(roles)
+    permission_set_licenses = fetch_permission_set_licenses(sf)
     rows = [
         identity_row_from_user(
             user,
             connection=connection,
             role_name_by_id=role_name_by_id,
             permission_fields=permission_fields,
+            permission_set_licenses=permission_set_licenses,
         )
         for user in users
     ]
@@ -164,12 +180,14 @@ async def ensure_identities_for_ids(
     users = query_all(sf, build_user_by_ids_soql(missing, (name for name, _label in permission_fields)))
     roles = query_all(sf, _ROLE_SOQL)
     role_name_by_id = _role_name_by_id(roles)
+    permission_set_licenses = fetch_permission_set_licenses(sf)
     rows = [
         identity_row_from_user(
             user,
             connection=connection,
             role_name_by_id=role_name_by_id,
             permission_fields=permission_fields,
+            permission_set_licenses=permission_set_licenses,
         )
         for user in users
     ]
