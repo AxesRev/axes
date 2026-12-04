@@ -8,6 +8,7 @@ from integrations.core.graph_writer import ConnectionRef as GithubConnectionRef
 from integrations.core.graph_writer import ConnectionRef as SalesforceConnectionRef
 from integrations.core.graph_writer import scope_external_id as github_type_id
 from integrations.core.graph_writer import scope_external_id as salesforce_type_id
+from integrations.github.ingestion.base_permission import build_base_permission_grants
 from integrations.github.ingestion.repos import resource_row_from_github
 from integrations.github.ingestion.scopes import scope_rows_for_connection
 from integrations.salesforce.ids import GraphSubjectRef
@@ -148,3 +149,17 @@ def test_github_repo_instances_point_at_catalog_type() -> None:
     assert resource["scope_external_id"] in {row["external_id"] for row in type_rows}
     assert resource["scope_external_id"] == github_type_id(connection, resource["kind"])
     assert all(row["connection_external_id"] == "42" for row in type_rows)
+
+
+@pytest.mark.unit
+def test_github_base_permission_is_org_wide_on_repositories() -> None:
+    connection: GithubConnectionRef = {"app": "github", "external_id": "42"}
+    grants = build_base_permission_grants("write", connection=connection)
+
+    assert len(grants) == 1
+    assert grants[0].target_kind == "scope"
+    assert grants[0].target_external_id == github_type_id(connection, "repository")
+    assert grants[0].permission == "WRITE"
+    assert grants[0].extra["access_type"] == "all_records"
+    assert build_base_permission_grants("none", connection=connection) == []
+    assert build_base_permission_grants(None, connection=connection) == []

@@ -22,7 +22,8 @@ from integrations.core.graph_writer import (
     ResourceRow,
     ScopeRow,
 )
-from integrations.core.pipeline import AppIngestion, IngestionContext, ResourceAccess, run_ingestion
+from integrations.core.pipeline import AppIngestion, IngestionContext, OrgWideGrant, ResourceAccess, run_ingestion
+from integrations.github.ingestion.base_permission import fetch_base_permission_grants
 from integrations.github.ingestion.org import connection_row_from_account
 from integrations.github.ingestion.permissions import fetch_repo_access
 from integrations.github.ingestion.repos import resource_row_from_github
@@ -84,6 +85,10 @@ class GithubIngestion(AppIngestion):
             identity_external_ids=self.identity_ids_by_login,
             member_app=GITHUB_APP,
         )
+
+    async def org_wide_grants(self, ctx: IngestionContext) -> list[OrgWideGrant]:
+        """The org's base permission: what every member has on every repository."""
+        return fetch_base_permission_grants(self.gh, self.account, connection=ctx.connection)
 
     async def resource_access(self, ctx: IngestionContext) -> ResourceAccess:
         """Collaborators and teams on each repository."""
