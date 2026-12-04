@@ -20,6 +20,7 @@ _USER_BASE_FIELDS = (
     "UserRoleId",
     "ManagerId",
     "IsActive",
+    "UserType",
     "Profile.UserLicense.Name",
 )
 

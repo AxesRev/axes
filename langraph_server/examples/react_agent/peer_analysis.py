@@ -43,7 +43,7 @@ WHERE p.external_id IN $subject_ids
 OPTIONAL MATCH (peer)-[:MEMBER_OF*1..6]->(g:Group)
 WHERE g.external_id IN $subject_ids
 OPTIONAL MATCH (peer)-[:BELONGS_TO]->(c:AppConnection)
-WHERE c.external_id IN $subject_ids
+WHERE c.external_id IN $subject_ids AND NOT coalesce(peer.external, false)
 OPTIONAL MATCH (peer)-[d:HAS_PERMISSION]->(r)
 WHERE r.external_id IN $target_ids
   AND d.permission = $permission

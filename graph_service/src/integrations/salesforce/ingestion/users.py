@@ -80,6 +80,12 @@ def user_permissions_from_record(
     return flags
 
 
+# Portal, community, partner and guest users: internal org-wide defaults do not apply to them.
+_EXTERNAL_USER_TYPES = frozenset(
+    {"PowerCustomerSuccess", "CustomerSuccess", "CspLitePortal", "Guest", "SelfService", "PowerPartner"}
+)
+
+
 def identity_row_from_user(
     user: dict[str, Any],
     *,
@@ -101,6 +107,7 @@ def identity_row_from_user(
         app=SALESFORCE_APP,
         external_id=str(user["Id"]),
         name=str(user.get("Name") or user.get("Username") or user["Id"]),
+        external=str(user.get("UserType") or "") in _EXTERNAL_USER_TYPES,
         extra=extra.model_dump(),
         connection_app=connection["app"],
         connection_external_id=connection["external_id"],

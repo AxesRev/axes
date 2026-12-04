@@ -69,7 +69,7 @@ class IngestionContext:
 
 @dataclass(frozen=True)
 class OrgWideGrant:
-    """Everyone in the app holds this: written as AppConnection -[HAS_PERMISSION]-> target."""
+    """Everyone in the app except external identities holds this: written as AppConnection -[HAS_PERMISSION]-> target."""
 
     target_kind: TargetKind
     target_external_id: str

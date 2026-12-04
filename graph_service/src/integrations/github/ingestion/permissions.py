@@ -318,7 +318,8 @@ def fetch_repo_access(
 
     return ResourceAccess(
         grants=edge_rows,
-        identities=[identity_row_from_github(user, connection=connection) for user in new_users],
+        # Not an org member or team member, so an outside collaborator.
+        identities=[identity_row_from_github(user, connection=connection, external=True) for user in new_users],
         groups=new_groups,
     )
 

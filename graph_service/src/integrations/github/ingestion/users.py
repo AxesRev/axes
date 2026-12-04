@@ -16,7 +16,8 @@ from integrations.github.models import GithubIdentityExtra
 logger = logging.getLogger(__name__)
 
 
-def identity_row_from_github(user: NamedUser, *, connection: ConnectionRef) -> AppIdentityRow:
+def identity_row_from_github(user: NamedUser, *, connection: ConnectionRef, external: bool = False) -> AppIdentityRow:
+    """``external``: an outside collaborator, not an org member."""
     extra = GithubIdentityExtra(
         login=user.login,
         name=user.name,
@@ -29,6 +30,7 @@ def identity_row_from_github(user: NamedUser, *, connection: ConnectionRef) -> A
         app=GITHUB_APP,
         external_id=str(user.id),
         name=user.login,
+        external=external,
         extra=extra.model_dump(),
         connection_app=connection["app"],
         connection_external_id=connection["external_id"],

@@ -51,6 +51,8 @@ class UserContextData(BaseModel):
     groups: list[UserContextGroup] = Field(default_factory=list)
     profiles: list[UserContextProfile] = Field(default_factory=list)
     permissions: list[UserContextPermission] = Field(default_factory=list)
+    org_wide_connection_ids: list[str] = Field(default_factory=list)
+    """App connections whose org-wide grants reach this user (none for an external user)."""
     extra: str = ""
 
     def format_for_prompt(self) -> str:
@@ -189,5 +191,6 @@ def build_user_context(record: dict[str, Any]) -> UserContextData:
         groups=parse_group_rows(record.get("groups") or [], record.get("inherited_groups") or []),
         profiles=parse_profile_rows(record.get("profiles") or []),
         permissions=parse_permission_rows(record.get("permissions") or []),
+        org_wide_connection_ids=[str(item) for item in record.get("org_wide_connection_ids") or [] if item],
         extra="" if raw_extra is None else str(raw_extra).strip(),
     )

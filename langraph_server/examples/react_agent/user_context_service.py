@@ -17,6 +17,8 @@ WHERE (target:Resource OR target:Scope OR target:Group)
   AND NOT coalesce(p.extra, '') CONTAINS '"access_type": "related_records"'
 OPTIONAL MATCH (target)-[:BELONGS_TO]->(owner:AppConnection)
 OPTIONAL MATCH (u)-[:ASSIGNED_PROFILE]->(pr:Profile)
+OPTIONAL MATCH (u)-[:BELONGS_TO]->(conn:AppConnection)
+WHERE NOT coalesce(u.external, false)
 RETURN u.app AS app,
        u.external_id AS user_id,
        u.name AS user_name,
@@ -50,7 +52,8 @@ RETURN u.app AS app,
            name: pr.name,
            description: pr.description,
            extra: pr.extra
-       }) AS profiles
+       }) AS profiles,
+       collect(DISTINCT conn.external_id) AS org_wide_connection_ids
 """
 
 _USER_CONTEXT_QUERY = (

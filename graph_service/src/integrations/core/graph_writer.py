@@ -83,6 +83,8 @@ class AppIdentityRow(TypedDict):
     app: str
     external_id: str
     name: str
+    external: bool
+    """An outside user (guest, portal user, outside collaborator): org-wide grants on the AppConnection skip them."""
     extra: dict[str, object]
     connection_app: str
     connection_external_id: str
@@ -253,7 +255,7 @@ async def merge_app_identities(rows: list[AppIdentityRow]) -> None:
     query = """
     UNWIND $rows AS row
     MERGE (i:AppIdentity {app: row.app, external_id: row.external_id})
-    SET i.name = row.name, i.extra = row.extra
+    SET i.name = row.name, i.external = row.external, i.extra = row.extra
     WITH i, row
     MATCH (c:AppConnection {app: row.connection_app, external_id: row.connection_external_id})
     MERGE (i)-[:BELONGS_TO]->(c)

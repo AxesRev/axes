@@ -52,7 +52,12 @@ VERTEX_TYPES: tuple[VertexType, ...] = (
         "Salesforce role/public group/queue or GitHub team; attach_label says how a user gets into it",
         ("description", "attach_label", "extra"),
     ),
-    VertexType("AppIdentity", "A user account inside one app", ("kind", "extra")),
+    VertexType(
+        "AppIdentity",
+        "A user account inside one app; external is true for outside users (guests, portal users, outside "
+        "collaborators), whom AppConnection org-wide grants do not reach",
+        ("kind", "external", "extra"),
+    ),
     VertexType("Identity", "A person across apps, keyed by lowercased email in external_id", ("kind",)),
 )
 
@@ -80,7 +85,8 @@ EDGE_TYPES: tuple[EdgeType, ...] = (
             ("AppIdentity", "Resource"),
         ),
         "Access grant; permission is the level, effect is 'grant' or 'mute', extra is JSON text. "
-        "An AppConnection holds what everyone in it has: AppConnection -> Scope with access_type 'all_records' is that "
+        "An AppConnection holds what every non-external identity in it has: AppConnection -> Scope with access_type "
+        "'all_records' is that "
         "level on every record of the scope (Salesforce org-wide default); AppConnection -> Resource is a record "
         "shared with the whole org",
         ("permission", "effect", "extra"),

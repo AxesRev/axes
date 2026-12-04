@@ -92,8 +92,8 @@ def _access_type(extra: Any) -> str:
     return _text(payload.get("access_type")) if isinstance(payload, dict) else ""
 
 
-EVERYONE_ATTACH = "everyone in the app already has it:"
-"""A way held by the app connection: every user of the app holds it, the requester included."""
+EVERYONE_ATTACH = "everyone in the app (except external users) has it:"
+"""A way held by the app connection: every non-external user of the app holds it."""
 
 
 def _attach(row: dict[str, Any]) -> str:
@@ -265,8 +265,11 @@ def build_grant_requirements(
 
 
 def held_subject_ids(user_contexts: list[Any]) -> set[str]:
-    """Profiles and groups the requester holds (groups include nested-group inheritance)."""
-    return {item.external_id for ctx in user_contexts for item in [*ctx.groups, *ctx.profiles]}
+    """Profiles, groups (with nested-group inheritance) and app connections whose org-wide grants reach the requester."""
+    return {
+        *(item.external_id for ctx in user_contexts for item in [*ctx.groups, *ctx.profiles]),
+        *(connection_id for ctx in user_contexts for connection_id in ctx.org_wide_connection_ids),
+    }
 
 
 def _requirement_label(req: dict[str, Any]) -> str:
@@ -278,7 +281,7 @@ def _requirement_label(req: dict[str, Any]) -> str:
 def _format_way(way: dict[str, Any], held: set[str]) -> str:
     perm = f"{way['permission']} ({way['extra_note']})" if way.get("extra_note") else way["permission"]
     via = f" [{way['via']}]" if way.get("via") else ""
-    holds = way["subject_external_id"] in held or way["attach"] == EVERYONE_ATTACH
+    holds = way["subject_external_id"] in held
     already = " [REQUESTER ALREADY HOLDS THIS]" if holds else ""
     return f'    - {way["attach"]} "{way["subject_name"]}" ({way["subject_external_id"]}), {perm}{via}{already}'
 
@@ -312,7 +315,7 @@ def format_grant_requirements(requirements: list[dict[str, Any]], held: set[str]
     lines.append("Pick the most fitting existing way over creating new grant edges.")
     for index, req in enumerate(requirements, start=1):
         ways = req.get("ways") or []
-        met = any(way["subject_external_id"] in held or way["attach"] == EVERYONE_ATTACH for way in ways)
+        met = any(way["subject_external_id"] in held for way in ways)
         status = " [ALREADY MET: the requester holds one of these ways]" if met else ""
         prefix = f"Requirement {index} of {len(requirements)}: " if len(requirements) > 1 else "Requirement: "
         lines.append(f"{prefix}{_requirement_label(req)}{status}")
