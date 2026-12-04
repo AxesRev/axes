@@ -6,7 +6,7 @@ import logging
 
 from common.graph_schema import SCOPE_KIND_OBJECT
 
-from integrations.core.graph_writer import ConnectionRef, ScopeRow, merge_scopes, scope_external_id
+from integrations.core.graph_writer import ConnectionRef, ScopeRow, scope_external_id
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +29,3 @@ def scope_rows_for_connection(connection: ConnectionRef) -> list[ScopeRow]:
         )
         for type_name in _GITHUB_SCOPE_NAMES
     ]
-
-
-async def ingest_scopes(connection: ConnectionRef) -> dict[str, str]:
-    rows = scope_rows_for_connection(connection)
-    await merge_scopes(rows)
-    types_by_name = {row["name"]: row["external_id"] for row in rows}
-    logger.info("merged_scopes count=%s", len(rows))
-    return types_by_name

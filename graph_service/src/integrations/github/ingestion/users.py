@@ -9,7 +9,7 @@ from github.MainClass import Github
 from github.NamedUser import NamedUser
 from github.Organization import Organization
 
-from integrations.core.graph_writer import AppIdentityRow, ConnectionRef, merge_app_identities
+from integrations.core.graph_writer import AppIdentityRow, ConnectionRef
 from integrations.github.ingestion.shared import GITHUB_APP
 from integrations.github.models import GithubIdentityExtra
 
@@ -35,55 +35,19 @@ def identity_row_from_github(user: NamedUser, *, connection: ConnectionRef) -> A
     )
 
 
-async def merge_identities(
-    users: list[NamedUser],
-    *,
-    connection: ConnectionRef,
-) -> dict[str, str]:
-    rows = [identity_row_from_github(user, connection=connection) for user in users]
-    await merge_app_identities(rows)
-    return {user.login: str(user.id) for user in users}
-
-
-async def ensure_identities_for_logins(
-    gh: Github,
-    logins: set[str],
-    *,
-    connection: ConnectionRef,
-    known_external_ids: dict[str, str] | None = None,
-) -> dict[str, str]:
-    """Fetch missing GitHub users and batch-merge AppIdentity nodes."""
-    external_ids = dict(known_external_ids or {})
-    missing_logins = sorted(login for login in logins if login not in external_ids)
-    if not missing_logins:
-        return external_ids
-
+def fetch_users(gh: Github, logins: set[str], *, known_logins: set[str]) -> list[NamedUser]:
+    """Users named by login (team members, collaborators) that are not ingested yet."""
     users: list[NamedUser] = []
-    for login in missing_logins:
+    for login in sorted(logins - known_logins):
         try:
             users.append(gh.get_user(login))
         except GithubException:
             logger.warning("skip_unknown_user login=%s", login)
-
-    if users:
-        fetched = await merge_identities(users, connection=connection)
-        external_ids.update(fetched)
-
-    return external_ids
+    return users
 
 
-async def ingest_users(
-    gh: Github,
-    account: Organization | NamedUser,
-    *,
-    connection: ConnectionRef,
-) -> dict[str, str]:
+def fetch_account_members(gh: Github, account: Organization | NamedUser) -> list[NamedUser]:
+    """Org members, or the user itself for a user account."""
     if account.type == "Organization":
-        org = gh.get_organization(account.login)
-        members = list(org.get_members())
-    else:
-        members = [gh.get_user(account.login)]
-
-    external_ids = await merge_identities(members, connection=connection)
-    logger.info("merged_app_identities count=%s", len(external_ids))
-    return external_ids
+        return list(gh.get_organization(account.login).get_members())
+    return [gh.get_user(account.login)]

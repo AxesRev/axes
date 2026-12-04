@@ -11,9 +11,10 @@ from github import GithubException
 from github.MainClass import Github
 from github.Repository import Repository
 
-from integrations.core.graph_writer import ConnectionRef, GroupRow, PermissionRow, merge_groups, merge_permissions
+from integrations.core.graph_writer import ConnectionRef, GroupRow, PermissionRow
+from integrations.core.pipeline import ResourceAccess
 from integrations.github.ingestion.shared import GITHUB_APP, gql_string
-from integrations.github.ingestion.users import ensure_identities_for_logins
+from integrations.github.ingestion.users import fetch_users, identity_row_from_github
 
 logger = logging.getLogger(__name__)
 
@@ -237,77 +238,46 @@ def fetch_repo_permissions(
     return grants
 
 
-async def ensure_team_external_ids(
-    gh: Github,
-    slugs: set[str],
-    *,
-    org_login: str,
-    connection: ConnectionRef,
-    known_external_ids: dict[str, str],
-) -> dict[str, str]:
-    external_ids = dict(known_external_ids)
-    missing_slugs = sorted(slug for slug in slugs if slug not in external_ids)
-    if not missing_slugs:
-        return external_ids
-
-    org = gh.get_organization(org_login)
-    rows: list[GroupRow] = []
-    for slug in missing_slugs:
-        try:
-            team = org.get_team_by_slug(slug)
-        except GithubException:
-            logger.warning("permissions_skip_unknown_team org=%s slug=%s", org_login, slug)
-            continue
-        external_ids[slug] = str(team.id)
-        rows.append(
-            GroupRow(
-                external_id=str(team.id),
-                name=team.slug,
-                description=team.description or team.name,
-                extra={},
-                connection_app=connection["app"],
-                connection_external_id=connection["external_id"],
-            )
-        )
-
-    if rows:
-        await merge_groups(rows)
-
-    return external_ids
-
-
-async def ingest_permissions(
+def fetch_repo_access(
     gh: Github,
     repos: list[Repository],
     resources_by_uri: dict[str, str],
     *,
     connection: ConnectionRef,
-    org_login: str | None = None,
-    groups_by_slug: dict[str, str] | None = None,
-    identity_external_ids: dict[str, str] | None = None,
-) -> None:
-    """Write HAS_PERMISSION edges for repository access."""
+    org_login: str | None,
+    identity_ids_by_login: dict[str, str],
+    team_ids_by_slug: dict[str, str],
+) -> ResourceAccess:
+    """Collaborator and team grants on every repository, and users or teams first seen in them."""
     grants = fetch_repo_permissions(gh, repos, org_login=org_login)
     logger.info("permissions_fetched grants=%s repos=%s", len(grants), len(repos))
 
     user_logins = {grant.subject_key for grant in grants if grant.subject_kind == "user"}
-    team_slugs = {grant.subject_key for grant in grants if grant.subject_kind == "team"}
+    new_users = fetch_users(gh, user_logins, known_logins=set(identity_ids_by_login))
+    identity_ids = {**identity_ids_by_login, **{user.login: str(user.id) for user in new_users}}
 
-    resolved_identities = await ensure_identities_for_logins(
-        gh,
-        user_logins,
-        connection=connection,
-        known_external_ids=identity_external_ids or {},
-    )
-    resolved_teams = dict(groups_by_slug or {})
-    if org_login is not None and team_slugs:
-        resolved_teams = await ensure_team_external_ids(
-            gh,
-            team_slugs,
-            org_login=org_login,
-            connection=connection,
-            known_external_ids=resolved_teams,
-        )
+    team_ids = dict(team_ids_by_slug)
+    new_groups: list[GroupRow] = []
+    team_slugs = {grant.subject_key for grant in grants if grant.subject_kind == "team"}
+    if org_login is not None:
+        org = gh.get_organization(org_login)
+        for slug in sorted(team_slugs - set(team_ids)):
+            try:
+                team = org.get_team_by_slug(slug)
+            except GithubException:
+                logger.warning("permissions_skip_unknown_team org=%s slug=%s", org_login, slug)
+                continue
+            team_ids[slug] = str(team.id)
+            new_groups.append(
+                GroupRow(
+                    external_id=str(team.id),
+                    name=team.slug,
+                    description=team.description or team.name,
+                    extra={},
+                    connection_app=connection["app"],
+                    connection_external_id=connection["external_id"],
+                )
+            )
 
     edge_rows: list[PermissionRow] = []
     for grant in grants:
@@ -319,7 +289,7 @@ async def ingest_permissions(
             continue
 
         if grant.subject_kind == "user":
-            subject_external_id = resolved_identities.get(grant.subject_key)
+            subject_external_id = identity_ids.get(grant.subject_key)
             if subject_external_id is None:
                 logger.warning("permissions_skip_unknown_user login=%s", grant.subject_key)
                 continue
@@ -327,7 +297,7 @@ async def ingest_permissions(
             if org_login is None:
                 logger.warning("permissions_skip_team_non_org team=%s", grant.subject_key)
                 continue
-            subject_external_id = resolved_teams.get(grant.subject_key)
+            subject_external_id = team_ids.get(grant.subject_key)
             if subject_external_id is None:
                 logger.warning("permissions_skip_unknown_team slug=%s", grant.subject_key)
                 continue
@@ -345,8 +315,11 @@ async def ingest_permissions(
             )
         )
 
-    await merge_permissions(edge_rows)
-    logger.info("permissions_merged edges=%s", len(edge_rows))
+    return ResourceAccess(
+        grants=edge_rows,
+        identities=[identity_row_from_github(user, connection=connection) for user in new_users],
+        groups=new_groups,
+    )
 
 
 def _parse_collaborator_grants(repo_full_name: str, repo_data: dict[str, object]) -> list[RepoPermissionGrant]:

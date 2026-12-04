@@ -1,23 +1,101 @@
-"""Orchestrate GitHub installation ingestion into the graph."""
+"""GitHub installation ingestion: the GitHub implementation of each access pattern.
+
+The pipeline in ``integrations.core.pipeline`` runs the steps and writes the graph; this class only reads the
+installation and maps it to rows.
+"""
 
 from __future__ import annotations
 
 import logging
 
 from github.Installation import Installation
+from github.MainClass import Github
 from github.NamedUser import NamedUser
 from github.Organization import Organization
+from github.Repository import Repository
 
-from integrations.github.ingestion.org import upsert_connection
-from integrations.github.ingestion.permissions import ingest_permissions
-from integrations.github.ingestion.repos import ingest_repos
-from integrations.github.ingestion.scopes import ingest_scopes
-from integrations.github.ingestion.shared import make_github_integration
-from integrations.github.ingestion.teams import ingest_teams
-from integrations.github.ingestion.tenant import upsert_tenant
-from integrations.github.ingestion.users import ingest_users
+from integrations.core.graph_writer import (
+    AppConnectionRow,
+    AppIdentityRow,
+    GroupRow,
+    MemberOfRow,
+    ResourceRow,
+    ScopeRow,
+)
+from integrations.core.pipeline import AppIngestion, IngestionContext, ResourceAccess, run_ingestion
+from integrations.github.ingestion.org import connection_row_from_account
+from integrations.github.ingestion.permissions import fetch_repo_access
+from integrations.github.ingestion.repos import resource_row_from_github
+from integrations.github.ingestion.scopes import scope_rows_for_connection
+from integrations.github.ingestion.shared import GITHUB_APP, make_github_integration
+from integrations.github.ingestion.teams import (
+    TeamRecord,
+    build_identity_member_of_rows,
+    build_subteam_member_of_rows,
+    fetch_team_records,
+    group_row_from_record,
+)
+from integrations.github.ingestion.users import fetch_account_members, fetch_users, identity_row_from_github
 
 logger = logging.getLogger(__name__)
+
+
+class GithubIngestion(AppIngestion):
+    app = GITHUB_APP
+
+    def __init__(self, gh: Github, installation: Installation) -> None:
+        self.gh = gh
+        self.installation = installation
+        self.account: Organization | NamedUser = installation.account
+        self.identity_ids_by_login: dict[str, str] = {}
+        self.teams: list[TeamRecord] = []
+        self.repos: list[Repository] = []
+
+    @property
+    def org_login(self) -> str | None:
+        return self.account.login if self.account.type == "Organization" else None
+
+    async def connection(self, ctx: IngestionContext) -> AppConnectionRow:
+        return connection_row_from_account(self.account)
+
+    async def identities(self, ctx: IngestionContext) -> list[AppIdentityRow]:
+        """Org members, plus team members that are not (read with the teams, so they exist before memberships)."""
+        users = fetch_account_members(self.gh, self.account)
+        self.teams = fetch_team_records(self.gh, self.account)
+        team_logins = {login for team in self.teams for login in team.member_logins}
+        users += fetch_users(self.gh, team_logins, known_logins={user.login for user in users})
+        self.identity_ids_by_login = {user.login: str(user.id) for user in users}
+        return [identity_row_from_github(user, connection=ctx.connection) for user in users]
+
+    async def groups(self, ctx: IngestionContext) -> list[GroupRow]:
+        return [group_row_from_record(team, connection=ctx.connection) for team in self.teams]
+
+    async def scopes(self, ctx: IngestionContext) -> list[ScopeRow]:
+        return scope_rows_for_connection(ctx.connection)
+
+    async def resources(self, ctx: IngestionContext) -> list[ResourceRow]:
+        self.repos = list(self.installation.get_repos())
+        return [resource_row_from_github(repo, connection=ctx.connection) for repo in self.repos]
+
+    async def memberships(self, ctx: IngestionContext) -> list[MemberOfRow]:
+        """Team members and child teams."""
+        return build_subteam_member_of_rows(self.teams) + build_identity_member_of_rows(
+            self.teams,
+            identity_external_ids=self.identity_ids_by_login,
+            member_app=GITHUB_APP,
+        )
+
+    async def resource_access(self, ctx: IngestionContext) -> ResourceAccess:
+        """Collaborators and teams on each repository."""
+        return fetch_repo_access(
+            self.gh,
+            self.repos,
+            {repo.full_name: str(repo.id) for repo in self.repos},
+            connection=ctx.connection,
+            org_login=self.org_login,
+            identity_ids_by_login=self.identity_ids_by_login,
+            team_ids_by_slug={team.slug: str(team.team_id) for team in self.teams},
+        )
 
 
 async def fetch_installation(
@@ -35,45 +113,11 @@ async def fetch_installation(
     """
     gi = make_github_integration()
     installation: Installation = gi.get_app_installation(installation_id)
-    account: Organization | NamedUser = installation.account
-
     gh = gi.get_github_for_installation(installation_id)
-
-    await upsert_tenant(external_id=tenant_id, name=tenant_name)
-    connection = await upsert_connection(account, tenant_external_id=tenant_id)
-
-    logger.info("ingest_scopes login=%s", account.login)
-    await ingest_scopes(connection)
-
-    logger.info("ingest_repos login=%s", account.login)
-    repos, resources_by_uri = await ingest_repos(installation, connection=connection)
-
-    logger.info("ingest_users login=%s", account.login)
-    identity_external_ids = await ingest_users(gh, account, connection=connection)
-
-    logger.info("ingest_teams login=%s", account.login)
-    groups_by_slug = await ingest_teams(
-        gh,
-        account,
-        connection=connection,
-        identity_external_ids=identity_external_ids,
-    )
-
-    logger.info("ingest_permissions login=%s repos=%s", account.login, len(repos))
-    org_login = account.login if account.type == "Organization" else None
-    await ingest_permissions(
-        gh,
-        repos,
-        resources_by_uri,
-        connection=connection,
-        org_login=org_login,
-        groups_by_slug=groups_by_slug,
-        identity_external_ids=identity_external_ids,
-    )
-
+    await run_ingestion(GithubIngestion(gh, installation), tenant_id=tenant_id, tenant_name=tenant_name)
     logger.info(
         "fetch_complete installation_id=%s tenant_id=%s login=%s",
         installation_id,
         tenant_id,
-        account.login,
+        installation.account.login,
     )

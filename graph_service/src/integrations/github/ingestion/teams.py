@@ -11,9 +11,8 @@ from github.NamedUser import NamedUser
 from github.Organization import Organization
 from github.Team import Team
 
-from integrations.core.graph_writer import ConnectionRef, GroupRow, MemberOfRow, merge_groups, merge_member_of
+from integrations.core.graph_writer import ConnectionRef, GroupRow, MemberOfRow
 from integrations.github.ingestion.shared import GITHUB_APP
-from integrations.github.ingestion.users import ensure_identities_for_logins
 
 logger = logging.getLogger(__name__)
 
@@ -109,51 +108,12 @@ def build_identity_member_of_rows(
     return rows
 
 
-async def ingest_teams(
-    gh: Github,
-    account: Organization | NamedUser,
-    *,
-    connection: ConnectionRef,
-    identity_external_ids: dict[str, str],
-) -> dict[str, str]:
-    """Ingest org teams as Group nodes. Returns slug -> team external_id."""
+def fetch_team_records(gh: Github, account: Organization | NamedUser) -> list[TeamRecord]:
+    """Teams of an org account (a user account has none)."""
     if account.type != "Organization":
-        return {}
-
-    org = gh.get_organization(account.login)
-    records: list[TeamRecord] = []
+        return []
     try:
-        for team in org.get_teams():
-            records.append(team_record_from_github(team))
+        return [team_record_from_github(team) for team in gh.get_organization(account.login).get_teams()]
     except GithubException as exc:
         logger.warning("teams_fetch_failed login=%s error=%s", account.login, exc)
-        return {}
-
-    group_rows = [group_row_from_record(record, connection=connection) for record in records]
-    await merge_groups(group_rows)
-
-    member_logins = {login for record in records for login in record.member_logins}
-    resolved_identities = await ensure_identities_for_logins(
-        gh,
-        member_logins,
-        connection=connection,
-        known_external_ids=identity_external_ids,
-    )
-
-    subteam_rows = build_subteam_member_of_rows(records)
-    member_rows = build_identity_member_of_rows(
-        records,
-        identity_external_ids=resolved_identities,
-        member_app=connection["app"],
-    )
-    await merge_member_of(subteam_rows)
-    await merge_member_of(member_rows)
-
-    groups_by_slug = {record.slug: str(record.team_id) for record in records}
-    logger.info(
-        "merged_groups count=%s subteam_edges=%s member_edges=%s",
-        len(group_rows),
-        len(subteam_rows),
-        len(member_rows),
-    )
-    return groups_by_slug
+        return []
