@@ -1,4 +1,8 @@
-"""Ingest record ownership as AppIdentity -[:HAS_PERMISSION {permission: owner}]-> Resource."""
+"""Ingest record ownership as AppIdentity/Group -[:HAS_PERMISSION {permission: owner}]-> Resource.
+
+Objects with a Share table already list the owner as an Owner row (see record_access). Custom objects without
+one (public read/write sharing) have no such row, so their owners are read from the records' OwnerId.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ from typing import Any
 
 from common.permissions import PERMISSION_EFFECT_GRANT, PERMISSION_OWNER
 
+from integrations.salesforce.ids import graph_subject_from_user_or_group_id
 from integrations.salesforce.ingestion.resources import resource_row_from_record
 from integrations.salesforce.ingestion.shared import (
     SALESFORCE_APP,
@@ -37,10 +42,13 @@ def owner_permission_edge_from_record(record: dict[str, Any]) -> RecordPermissio
     record_id = record.get("Id")
     if not owner_id or not record_id:
         return None
+    subject = graph_subject_from_user_or_group_id(str(owner_id))
+    if subject is None:
+        return None
     record_id_str = str(record_id)
     return RecordPermissionEdgeRow(
-        subject_kind="identity",
-        subject_external_id=str(owner_id),
+        subject_kind=subject.kind,
+        subject_external_id=subject.external_id,
         subject_app=SALESFORCE_APP,
         resource_external_id=record_id_str,
         permission=PERMISSION_OWNER,

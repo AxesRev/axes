@@ -55,6 +55,12 @@ def build_group_by_ids_soql(ids: Iterable[str]) -> str:
     return "SELECT Id, Name, DeveloperName, Type, RelatedId FROM Group WHERE Id IN (" + id_clause + ")"  # nosec B608
 
 
+def build_owned_records_soql(*, sobject: str, name_field: str) -> str:
+    validated_sobject = validate_sobject_api_name(sobject)
+    validated_field = validate_field_name(name_field)
+    return "SELECT Id, " + validated_field + ", OwnerId FROM " + validated_sobject  # nosec B608
+
+
 def build_record_names_soql(*, sobject: str, name_field: str, ids: Iterable[str]) -> str:
     validated_sobject = validate_sobject_api_name(sobject)
     validated_field = validate_field_name(name_field)

@@ -224,6 +224,15 @@ def _queryable_share_object_names(sf: Salesforce) -> set[str]:
     }
 
 
+def sobjects_with_share_tables(sf: Salesforce) -> set[str]:
+    """SObjects that have a queryable Share table (their owner shows up there as an Owner row)."""
+    return {
+        target
+        for share_name in _queryable_share_object_names(sf)
+        if (target := sobject_for_share_object(share_name)) is not None
+    }
+
+
 def discover_share_pairs(
     sf: Salesforce,
     *,

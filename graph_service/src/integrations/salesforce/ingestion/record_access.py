@@ -8,8 +8,12 @@ from common.permissions import PERMISSION_EFFECT_GRANT
 from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceMalformedRequest
 
-from integrations.salesforce.client import describe_name_field, query_all
+from integrations.salesforce.client import describe_name_field, describe_sobject_field_names, query_all
 from integrations.salesforce.ingestion.groups import ensure_groups_for_ids
+from integrations.salesforce.ingestion.ownership import (
+    owner_permission_edge_from_record,
+    resource_row_from_owned_record,
+)
 from integrations.salesforce.ingestion.resources import resource_row_from_record
 from integrations.salesforce.ingestion.shared import (
     SALESFORCE_APP,
@@ -27,8 +31,9 @@ from integrations.salesforce.share_objects import (
     describe_share_table,
     discover_share_pairs,
     normalize_share_access,
+    sobjects_with_share_tables,
 )
-from integrations.salesforce.soql import build_record_names_soql, build_share_table_soql
+from integrations.salesforce.soql import build_owned_records_soql, build_record_names_soql, build_share_table_soql
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +75,32 @@ def record_permission_edge_from_share_access(access: NormalizedShareAccess) -> R
             share_object=access.share_object,
         ),
     )
+
+
+def fetch_owned_records_without_share_table(
+    sf: Salesforce,
+    *,
+    scopes_by_name: dict[str, str],
+) -> dict[str, list[dict[str, object]]]:
+    """SObject -> records (Id, name field as Name, OwnerId) for custom objects that have an owner but no Share table."""
+    with_share_table = sobjects_with_share_tables(sf)
+    records_by_sobject: dict[str, list[dict[str, object]]] = {}
+    for sobject in sorted(scopes_by_name):
+        if not sobject.endswith("__c") or sobject in with_share_table:
+            continue
+        fields = describe_sobject_field_names(sf, sobject)
+        if not fields or "OwnerId" not in fields:
+            continue
+        name_field = describe_name_field(sf, sobject) or "Id"
+        try:
+            rows = query_all(sf, build_owned_records_soql(sobject=sobject, name_field=name_field))
+        except SalesforceMalformedRequest as exc:
+            logger.warning("owned_records_skip sobject=%s error=%s", sobject, exc)
+            continue
+        records_by_sobject[sobject] = [
+            {"Id": row["Id"], "Name": row.get(name_field), "OwnerId": row.get("OwnerId")} for row in rows
+        ]
+    return records_by_sobject
 
 
 async def ingest_record_access(
@@ -138,8 +169,26 @@ async def ingest_record_access(
             else:
                 referenced_group_ids.add(access.subject.external_id)
 
+    owned = fetch_owned_records_without_share_table(sf, scopes_by_name=scopes_by_name)
+    for sobject, records in owned.items():
+        for record in records:
+            edge = owner_permission_edge_from_record(record)
+            if edge is None:
+                continue
+            instance_rows[edge["resource_external_id"]] = resource_row_from_owned_record(
+                record, sobject_type=sobject, connection=connection
+            )
+            edges.append(edge)
+            if edge["subject_kind"] == "identity":
+                referenced_user_ids.add(edge["subject_external_id"])
+            else:
+                referenced_group_ids.add(edge["subject_external_id"])
+        logger.info("owned_records sobject=%s records=%s", sobject, len(records))
+
     ids_by_sobject: dict[str, list[str]] = {}
     for record_id, row in instance_rows.items():
+        if row["kind"] in owned:
+            continue  # named from the owned-records query already
         ids_by_sobject.setdefault(row["kind"], []).append(record_id)
     for sobject, record_ids in ids_by_sobject.items():
         names = fetch_record_names(sf, sobject, record_ids)
