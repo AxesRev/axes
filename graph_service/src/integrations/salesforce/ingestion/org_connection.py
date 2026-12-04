@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import quote
 
 from simple_salesforce import Salesforce
+from simple_salesforce.exceptions import SalesforceError
 
 from integrations.salesforce.client import describe_global, query_all
 from integrations.salesforce.ingestion.shared import (
@@ -16,11 +18,15 @@ from integrations.salesforce.ingestion.shared import (
     merge_app_connections,
     merge_connections_belong_to_tenants,
 )
-from integrations.salesforce.models import SalesforceConnectionExtra
+from integrations.salesforce.models import SalesforceConnectionExtra, SalesforceRestrictionRule
 
 logger = logging.getLogger(__name__)
 
 _ORG_SOQL = "SELECT Id, Name, InstanceName FROM Organization LIMIT 1"
+# Tooling API only. IsActive cannot be used in WHERE on every org version, so it is filtered here.
+_RESTRICTION_RULE_SOQL = (
+    "SELECT DeveloperName, IsActive, TargetEntity, UserCriteria, RecordFilter, EnforcementType FROM RestrictionRule"
+)
 
 
 def fetch_organization(sf: Salesforce) -> dict[str, Any]:
@@ -46,6 +52,26 @@ def fetch_org_wide_defaults(sf: Salesforce) -> dict[str, str]:
     return owd
 
 
+def fetch_restriction_rules(sf: Salesforce) -> list[SalesforceRestrictionRule]:
+    try:
+        result = sf.toolingexecute("query/?q=" + quote(_RESTRICTION_RULE_SOQL))
+    except SalesforceError as exc:
+        logger.warning("restriction_rules_skip error=%s", exc)
+        return []
+    rows = result.get("records", []) if isinstance(result, dict) else []
+    return [
+        SalesforceRestrictionRule(
+            name=str(row.get("DeveloperName") or ""),
+            target_entity=str(row.get("TargetEntity") or ""),
+            user_criteria=str(row.get("UserCriteria") or ""),
+            record_filter=str(row.get("RecordFilter") or ""),
+            enforcement_type=str(row.get("EnforcementType") or ""),
+        )
+        for row in rows
+        if row.get("IsActive")
+    ]
+
+
 async def upsert_connection(
     sf: Salesforce,
     *,
@@ -61,6 +87,7 @@ async def upsert_connection(
         org_id=org_id,
         instance_url=instance_url,
         owd=fetch_org_wide_defaults(sf),
+        restriction_rules=fetch_restriction_rules(sf),
     )
     connection_row = AppConnectionRow(
         app=SALESFORCE_APP,

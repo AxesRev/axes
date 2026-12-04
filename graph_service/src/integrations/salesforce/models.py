@@ -6,12 +6,24 @@ from common.permissions import PERMISSION_ALL
 from pydantic import BaseModel, Field, model_validator
 
 
+class SalesforceRestrictionRule(BaseModel):
+    """One active restriction rule: users matching user_criteria only see target_entity records matching record_filter."""
+
+    name: str
+    target_entity: str
+    user_criteria: str
+    record_filter: str
+    enforcement_type: str
+
+
 class SalesforceConnectionExtra(BaseModel):
     """Shape stored on AppConnection.extra for a Salesforce org."""
 
     org_id: str
     instance_url: str
     owd: dict[str, str]
+    restriction_rules: list[SalesforceRestrictionRule] = Field(default_factory=list)
+    """Active restriction rules: they narrow which records matching users see, whatever their shares say."""
 
 
 class SalesforcePermissionExtra(BaseModel):
