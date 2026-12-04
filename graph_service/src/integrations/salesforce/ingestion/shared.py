@@ -103,6 +103,7 @@ class AssignedProfileRow(TypedDict):
     subject_app: str
     profile_app: str
     profile_external_id: str
+    expiration_date: str | None
 
 
 class ProfileMemberOfRow(TypedDict):
@@ -412,7 +413,8 @@ async def merge_assigned_profile(
         UNWIND $rows AS row
         MATCH (subject:AppIdentity {app: row.subject_app, external_id: row.subject_external_id})
         MATCH (profile:Profile {app: row.profile_app, external_id: row.profile_external_id})
-        MERGE (subject)-[:ASSIGNED_PROFILE]->(profile)
+        MERGE (subject)-[ap:ASSIGNED_PROFILE]->(profile)
+        SET ap.expiration_date = row.expiration_date
         """
         await _run_batched_query(identity_query, identity_rows, batch_size=batch_size)
 
@@ -421,7 +423,8 @@ async def merge_assigned_profile(
         UNWIND $rows AS row
         MATCH (subject:Group {external_id: row.subject_external_id})
         MATCH (profile:Profile {app: row.profile_app, external_id: row.profile_external_id})
-        MERGE (subject)-[:ASSIGNED_PROFILE]->(profile)
+        MERGE (subject)-[ap:ASSIGNED_PROFILE]->(profile)
+        SET ap.expiration_date = row.expiration_date
         """
         await _run_batched_query(group_query, group_rows, batch_size=batch_size)
 

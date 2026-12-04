@@ -86,7 +86,12 @@ EDGE_TYPES: tuple[EdgeType, ...] = (
         "through the field (Salesforce master-detail, sharing controlled by parent)",
         ("field",),
     ),
-    EdgeType("ASSIGNED_PROFILE", (("AppIdentity", "Profile"), ("Group", "Profile")), "Profile assignment"),
+    EdgeType(
+        "ASSIGNED_PROFILE",
+        (("AppIdentity", "Profile"), ("Group", "Profile")),
+        "Profile assignment; expiration_date (ISO date, or null) is when a temporary assignment ends",
+        ("expiration_date",),
+    ),
     EdgeType("HAS_PROFILE", (("Identity", "AppIdentity"),), "Person to their app accounts"),
     EdgeType("MANAGER_OF", (("AppIdentity", "AppIdentity"),), "Manager to direct report"),
 )

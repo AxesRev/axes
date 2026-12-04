@@ -20,7 +20,9 @@ logger = logging.getLogger(__name__)
 
 # Assigning a permission set group stores its hidden combined set in PermissionSetId and the group in
 # PermissionSetGroupId; the graph links the user to the group's 0PG node.
-_ASSIGNMENT_SOQL = "SELECT Id, AssigneeId, PermissionSetId, PermissionSetGroupId FROM PermissionSetAssignment"
+_ASSIGNMENT_SOQL = (
+    "SELECT Id, AssigneeId, PermissionSetId, PermissionSetGroupId, ExpirationDate FROM PermissionSetAssignment"
+)
 _USER_PROFILE_SOQL = "SELECT Id, ProfileId FROM User WHERE IsActive = true AND ProfileId != null"
 
 
@@ -42,6 +44,7 @@ def build_assignment_rows(
                 subject_app=SALESFORCE_APP,
                 profile_app=SALESFORCE_APP,
                 profile_external_id=profile_id,
+                expiration_date=str(assignment["ExpirationDate"]) if assignment.get("ExpirationDate") else None,
             )
         )
     for user in users:
@@ -52,6 +55,7 @@ def build_assignment_rows(
                 subject_app=SALESFORCE_APP,
                 profile_app=SALESFORCE_APP,
                 profile_external_id=str(user["ProfileId"]),
+                expiration_date=None,
             )
         )
     return rows
