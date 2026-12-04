@@ -7,7 +7,7 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import AssignedProfileRow, ConnectionRef, merge_assigned_profile
+from integrations.core.graph_writer import AssignedProfileRow
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ids import graph_subject_from_user_or_group_id
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
@@ -57,13 +57,6 @@ def build_assignment_rows(
     return rows
 
 
-async def ingest_assignments(
-    sf: Salesforce,
-    *,
-    connection: ConnectionRef,  # noqa: ARG001
-) -> None:
-    assignments = query_all(sf, _ASSIGNMENT_SOQL)
-    users = query_all(sf, _USER_PROFILE_SOQL)
-    rows = build_assignment_rows(assignments, users)
-    await merge_assigned_profile(rows)
-    logger.info("merged_assigned_profile count=%s", len(rows))
+def fetch_assignment_rows(sf: Salesforce) -> list[AssignedProfileRow]:
+    """Permission set (group) assignments and each user's profile."""
+    return build_assignment_rows(query_all(sf, _ASSIGNMENT_SOQL), query_all(sf, _USER_PROFILE_SOQL))

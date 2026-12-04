@@ -17,7 +17,7 @@ from common.permissions import (
 )
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import ConnectionRef, PermissionRow, merge_permissions
+from integrations.core.graph_writer import PermissionRow
 from integrations.salesforce.client import query_all, query_muting_permission_set_links
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import build_field_permission_extra, build_object_permission_extra
@@ -159,12 +159,8 @@ def remap_parent_to_profile(
     return remapped
 
 
-async def ingest_permissions(
-    sf: Salesforce,
-    *,
-    connection: ConnectionRef,  # noqa: ARG001
-    scopes_by_name: dict[str, str],
-) -> None:
+def fetch_object_permission_grants(sf: Salesforce, *, scopes_by_name: dict[str, str]) -> list[PermissionRow]:
+    """Object and field permissions of every profile, permission set and permission set group."""
     muting_profile_ids = fetch_muting_profile_ids(sf)
     profile_id_by_hidden_permission_set = fetch_profile_id_by_hidden_permission_set(sf)
     object_records = remap_parent_to_profile(query_all(sf, _OBJECT_PERM_SOQL), profile_id_by_hidden_permission_set)
@@ -189,5 +185,4 @@ async def ingest_permissions(
             muting_profile_ids=muting_profile_ids,
         )
     )
-    await merge_permissions(edges)
-    logger.info("merged_profile_permissions count=%s", len(edges))
+    return edges

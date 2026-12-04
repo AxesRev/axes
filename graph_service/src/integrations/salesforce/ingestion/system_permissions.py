@@ -17,8 +17,6 @@ from integrations.core.graph_writer import (
     ConnectionRef,
     PermissionRow,
     ScopeRow,
-    merge_permissions,
-    merge_scopes,
     scope_external_id,
 )
 from integrations.salesforce.client import query_all
@@ -109,9 +107,11 @@ def build_system_permission_edges(
     return edges
 
 
-async def ingest_system_permissions(sf: Salesforce, *, connection: ConnectionRef) -> None:
+def fetch_system_permissions(
+    sf: Salesforce, *, connection: ConnectionRef
+) -> tuple[list[ScopeRow], list[PermissionRow]]:
+    """One Scope per system permission, and the profiles that enable it."""
     fields = system_permission_fields(list(sf.PermissionSet.describe().get("fields", [])))
-    await merge_scopes(system_permission_scope_rows(connection, fields))
 
     field_names = [api_name for api_name, _label in fields]
     rows = remap_parent_to_profile(
@@ -124,5 +124,4 @@ async def ingest_system_permissions(sf: Salesforce, *, connection: ConnectionRef
         field_names=field_names,
         muting_profile_ids=fetch_muting_profile_ids(sf),
     )
-    await merge_permissions(edges)
-    logger.info("merged_system_permissions scopes=%s edges=%s", len(fields), len(edges))
+    return system_permission_scope_rows(connection, fields), edges

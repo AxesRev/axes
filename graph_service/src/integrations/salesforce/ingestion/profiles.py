@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import ConnectionRef, MemberOfRow, ProfileRow, merge_member_of, merge_profiles
+from integrations.core.graph_writer import ConnectionRef, MemberOfRow, ProfileRow
 from integrations.salesforce.client import query_all, query_muting_permission_set_links
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceProfileExtra
@@ -67,15 +67,16 @@ def build_profile_member_of_rows(components: list[dict[str, Any]]) -> list[Membe
     return rows
 
 
-async def ingest_profiles(
-    sf: Salesforce,
-    *,
-    connection: ConnectionRef,
-) -> dict[str, str]:
+def fetch_profile_member_rows(sf: Salesforce) -> list[MemberOfRow]:
+    """Permission set -> the permission set groups it is in."""
+    return build_profile_member_of_rows(query_all(sf, _GROUP_COMPONENT_SOQL))
+
+
+def fetch_profile_rows(sf: Salesforce, *, connection: ConnectionRef) -> list[ProfileRow]:
+    """Profiles, permission sets (muting ones marked) and permission set groups."""
     profiles = query_all(sf, _PROFILE_SOQL)
     permission_sets = query_all(sf, _PERMISSION_SET_SOQL)
     permission_set_groups = query_all(sf, _PERMISSION_SET_GROUP_SOQL)
-    components = query_all(sf, _GROUP_COMPONENT_SOQL)
     muting_links = query_muting_permission_set_links(sf)
 
     muting_permission_set_ids = {str(row["PermissionSetId"]) for row in muting_links}
@@ -120,13 +121,4 @@ async def ingest_profiles(
             )
         )
 
-    await merge_profiles(rows)
-    member_rows = build_profile_member_of_rows(components)
-    await merge_member_of(member_rows)
-    profiles_by_id = {row["external_id"]: row["external_id"] for row in rows}
-    logger.info(
-        "merged_profiles count=%s profile_member_of=%s",
-        len(rows),
-        len(member_rows),
-    )
-    return profiles_by_id
+    return rows

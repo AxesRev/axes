@@ -12,7 +12,7 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import InheritsAccessRow, merge_inherits_access
+from integrations.core.graph_writer import InheritsAccessRow
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +39,13 @@ def _describe_fields(sf: Salesforce, sobject: str) -> list[dict[str, Any]]:
     return list(payload.get("fields", [])) if isinstance(payload, dict) else []
 
 
-async def ingest_master_detail(
+def fetch_inherits_access_rows(
     sf: Salesforce,
     *,
     sharing_models: dict[str, str],
     scopes_by_name: dict[str, str],
-) -> None:
+) -> list[InheritsAccessRow]:
+    """Controlled-by-parent objects inherit access from their master-detail parents."""
     rows: list[InheritsAccessRow] = []
     without_master_detail: list[str] = []
     for sobject, sharing_model in sorted(sharing_models.items()):
@@ -62,9 +63,9 @@ async def ingest_master_detail(
                         field=field_name,
                     )
                 )
-    await merge_inherits_access(rows)
     logger.info(
-        "merged_inherits_access edges=%s controlled_by_parent_without_master_detail=%s",
+        "inherits_access edges=%s controlled_by_parent_without_master_detail=%s",
         len(rows),
         len(without_master_detail),
     )
+    return rows

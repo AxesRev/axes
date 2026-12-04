@@ -8,7 +8,7 @@ from typing import Any
 from common.graph_schema import SCOPE_KIND_OBJECT
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import ConnectionRef, ResourceRow, ScopeRow, merge_scopes, scope_external_id
+from integrations.core.graph_writer import ConnectionRef, ResourceRow, ScopeRow, scope_external_id
 from integrations.salesforce.client import describe_global, query_all
 
 logger = logging.getLogger(__name__)
@@ -84,18 +84,15 @@ def _permission_sobject_types(sf: Salesforce) -> set[str]:
     return object_types | field_types
 
 
-async def ingest_scopes(
+def fetch_object_scope_rows(
     sf: Salesforce,
     *,
     connection: ConnectionRef,
     extra_sobject_types: set[str] | None = None,
-) -> dict[str, str]:
+) -> list[ScopeRow]:
+    """One Scope per object (SObject type)."""
     extras = _permission_sobject_types(sf)
     if extra_sobject_types:
         extras |= extra_sobject_types
     catalog = catalog_sobject_types(describe_global(sf), extra_sobject_types=extras)
-    rows = [scope_row_from_sobject(name, connection=connection) for name in sorted(catalog)]
-    await merge_scopes(rows)
-    types_by_name = {row["name"]: row["external_id"] for row in rows}
-    logger.info("merged_scopes count=%s", len(rows))
-    return types_by_name
+    return [scope_row_from_sobject(name, connection=connection) for name in sorted(catalog)]

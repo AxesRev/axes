@@ -12,7 +12,7 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import ConnectionRef, ManagerOfRow, MemberOfRow, merge_manager_of, merge_member_of
+from integrations.core.graph_writer import ManagerOfRow, MemberOfRow
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ingestion.groups import ROLE_AND_SUBORDINATES_GROUP_TYPES, ROLE_GROUP_TYPE
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
@@ -161,15 +161,8 @@ def fetch_manager_of_rows(sf: Salesforce) -> list[ManagerOfRow]:
     return build_manager_of_rows_from_role_tree(query_all(sf, _USER_SOQL), query_all(sf, _ROLE_SOQL))
 
 
-async def ingest_roles(
-    sf: Salesforce,
-    *,
-    connection: ConnectionRef,  # noqa: ARG001
-) -> None:
-    users = query_all(sf, _USER_SOQL)
-    roles = query_all(sf, _ROLE_SOQL)
-    rows = build_manager_of_rows_from_role_tree(users, roles)
-    await merge_manager_of(rows)
-    member_rows = build_role_group_member_rows(users, roles, query_all(sf, _ROLE_GROUP_SOQL))
-    await merge_member_of(member_rows)
-    logger.info("merged_manager_of count=%s role_group_member_of=%s", len(rows), len(member_rows))
+def fetch_role_group_member_rows(sf: Salesforce) -> list[MemberOfRow]:
+    """Role group membership, derived from each user's role and the role tree."""
+    return build_role_group_member_rows(
+        query_all(sf, _USER_SOQL), query_all(sf, _ROLE_SOQL), query_all(sf, _ROLE_GROUP_SOQL)
+    )

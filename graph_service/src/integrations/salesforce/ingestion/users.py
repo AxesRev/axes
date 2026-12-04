@@ -7,7 +7,7 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import AppIdentityRow, ConnectionRef, merge_app_identities
+from integrations.core.graph_writer import AppIdentityRow, ConnectionRef
 from integrations.identity_correlation import correlate_app_identities_by_email, correlation_row_from_email
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
@@ -134,11 +134,8 @@ def fetch_permission_set_licenses(sf: Salesforce) -> dict[str, list[str]]:
     return {user_id: sorted(labels) for user_id, labels in licenses.items()}
 
 
-async def ingest_users(
-    sf: Salesforce,
-    *,
-    connection: ConnectionRef,
-) -> dict[str, str]:
+async def fetch_identity_rows(sf: Salesforce, *, connection: ConnectionRef) -> list[AppIdentityRow]:
+    """Active users, correlated to people by email."""
     permission_fields = load_user_permission_fields(sf)
     users = query_all(sf, build_active_users_soql(name for name, _label in permission_fields))
     roles = query_all(sf, _ROLE_SOQL)
@@ -154,23 +151,21 @@ async def ingest_users(
         )
         for user in users
     ]
-    await merge_app_identities(rows)
     await _correlate_users(users)
-    identity_external_ids = {row["external_id"]: row["external_id"] for row in rows}
-    logger.info("merged_app_identities count=%s", len(rows))
-    return identity_external_ids
+    return rows
 
 
-async def ensure_identities_for_ids(
+async def fetch_identity_rows_for_ids(
     sf: Salesforce,
     *,
     connection: ConnectionRef,
     user_ids: set[str],
     known_identity_ids: set[str],
-) -> None:
+) -> list[AppIdentityRow]:
+    """Users referenced by grants but not ingested yet (inactive users, say)."""
     missing = sorted(user_ids - known_identity_ids)
     if not missing:
-        return
+        return []
 
     permission_fields = load_user_permission_fields(sf)
     users = query_all(sf, build_user_by_ids_soql(missing, (name for name, _label in permission_fields)))
@@ -187,7 +182,6 @@ async def ensure_identities_for_ids(
         )
         for user in users
     ]
-    if rows:
-        await merge_app_identities(rows)
-        await _correlate_users(users)
-        logger.info("ensure_identities_for_ids added=%s", len(rows))
+    await _correlate_users(users)
+    logger.info("identities_for_ids added=%s", len(rows))
+    return rows

@@ -8,18 +8,18 @@ from common.permissions import PERMISSION_EFFECT_GRANT
 from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceMalformedRequest
 
-from integrations.core.graph_writer import ConnectionRef, PermissionRow, ResourceRow, merge_permissions, merge_resources
+from integrations.core.graph_writer import ConnectionRef, PermissionRow, ResourceRow
+from integrations.core.pipeline import Ownership, ResourceAccess
 from integrations.salesforce.client import describe_name_field, describe_sobject_field_names, query_all
-from integrations.salesforce.ingestion.groups import ensure_groups_for_ids, fetch_organization_group_ids
+from integrations.salesforce.ingestion.groups import fetch_group_rows_for_ids, fetch_organization_group_ids
 from integrations.salesforce.ingestion.ownership import (
-    owner_permission_edge_from_record,
+    ownership_from_record,
     resource_row_from_owned_record,
 )
 from integrations.salesforce.ingestion.resources import resource_row_from_record
-from integrations.salesforce.ingestion.roles import fetch_manager_of_rows
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
-from integrations.salesforce.ingestion.users import ensure_identities_for_ids
-from integrations.salesforce.models import build_hierarchy_permission_extra, build_record_permission_extra
+from integrations.salesforce.ingestion.users import fetch_identity_rows_for_ids
+from integrations.salesforce.models import build_record_permission_extra
 from integrations.salesforce.settings import get_salesforce_settings
 from integrations.salesforce.share_objects import (
     NormalizedShareAccess,
@@ -123,52 +123,15 @@ def fetch_owned_records_without_share_table(
     return records_by_sobject
 
 
-def build_hierarchy_edges(
-    edges: list[PermissionRow],
-    *,
-    sobject_by_record: dict[str, str],
-    managers_by_user: dict[str, set[str]],
-) -> list[PermissionRow]:
-    """Users above a user in the role hierarchy get the same access to that user's records and shares.
-
-    Salesforce writes no Share rows for this. "Grant Access Using Hierarchies" is always on for standard objects
-    and a per-object setting the API does not expose for custom objects, so only standard objects get these edges.
-    """
-    derived: list[PermissionRow] = []
-    for edge in edges:
-        if edge["subject_kind"] != "identity" or edge["extra"].get("access_type") != "record":
-            continue
-        record_id = edge["target_external_id"]
-        if sobject_by_record.get(record_id, "").endswith("__c"):
-            continue
-        for manager_id in sorted(managers_by_user.get(edge["subject_external_id"], ())):
-            derived.append(
-                PermissionRow(
-                    subject_kind="identity",
-                    subject_external_id=manager_id,
-                    subject_app=SALESFORCE_APP,
-                    target_kind="resource",
-                    target_external_id=record_id,
-                    permission=edge["permission"],
-                    effect=edge["effect"],
-                    extra=build_hierarchy_permission_extra(
-                        record_id=record_id,
-                        access_level=edge["permission"],
-                        via_user_id=edge["subject_external_id"],
-                    ),
-                )
-            )
-    return derived
-
-
-async def ingest_record_access(
+async def fetch_record_access(
     sf: Salesforce,
     *,
     connection: ConnectionRef,
     scopes_by_name: dict[str, str],
     known_identity_ids: set[str],
     known_group_ids: set[str],
-) -> None:
+) -> ResourceAccess:
+    """Share rows and owners of every record, the records they name and the users and groups they reference."""
     settings = get_salesforce_settings()
     share_pairs = discover_share_pairs(sf, allowlist=settings.share_object_allowlist)
     if settings.share_object_allowlist:
@@ -176,6 +139,7 @@ async def ingest_record_access(
 
     instance_rows: dict[str, ResourceRow] = {}
     edges: list[PermissionRow] = []
+    owners: list[Ownership] = []
     referenced_user_ids: set[str] = set()
     referenced_group_ids: set[str] = set()
 
@@ -233,17 +197,17 @@ async def ingest_record_access(
     owned = fetch_owned_records_without_share_table(sf, scopes_by_name=scopes_by_name)
     for sobject, records in owned.items():
         for record in records:
-            edge = owner_permission_edge_from_record(record)
-            if edge is None:
+            owner = ownership_from_record(record)
+            if owner is None:
                 continue
-            instance_rows[edge["target_external_id"]] = resource_row_from_owned_record(
+            instance_rows[owner.resource_external_id] = resource_row_from_owned_record(
                 record, sobject_type=sobject, connection=connection
             )
-            edges.append(edge)
-            if edge["subject_kind"] == "identity":
-                referenced_user_ids.add(edge["subject_external_id"])
+            owners.append(owner)
+            if owner.owner_kind == "identity":
+                referenced_user_ids.add(owner.owner_external_id)
             else:
-                referenced_group_ids.add(edge["subject_external_id"])
+                referenced_group_ids.add(owner.owner_external_id)
         logger.info("owned_records sobject=%s records=%s", sobject, len(records))
 
     # A share to All Internal Users is a share to the whole org: the connection holds it, not a group.
@@ -253,18 +217,6 @@ async def ingest_record_access(
             edge["subject_kind"] = "connection"
             edge["subject_external_id"] = connection["external_id"]
     referenced_group_ids -= organization_group_ids
-
-    managers_by_user: dict[str, set[str]] = {}
-    for row in fetch_manager_of_rows(sf):
-        managers_by_user.setdefault(row["report_external_id"], set()).add(row["manager_external_id"])
-    hierarchy_edges = build_hierarchy_edges(
-        edges,
-        sobject_by_record={record_id: row["kind"] for record_id, row in instance_rows.items()},
-        managers_by_user=managers_by_user,
-    )
-    edges.extend(hierarchy_edges)
-    referenced_user_ids.update(edge["subject_external_id"] for edge in hierarchy_edges)
-    logger.info("role_hierarchy_record_edges count=%s", len(hierarchy_edges))
 
     ids_by_sobject: dict[str, list[str]] = {}
     for record_id, row in instance_rows.items():
@@ -282,22 +234,23 @@ async def ingest_record_access(
             )
         logger.info("record_names sobject=%s records=%s named=%s", sobject, len(record_ids), len(names))
 
-    await merge_resources(list(instance_rows.values()))
-    await ensure_identities_for_ids(
+    identities = await fetch_identity_rows_for_ids(
         sf,
         connection=connection,
         user_ids=referenced_user_ids,
         known_identity_ids=known_identity_ids,
     )
-    await ensure_groups_for_ids(
+    groups = fetch_group_rows_for_ids(
         sf,
         connection=connection,
         group_ids=referenced_group_ids,
         known_group_ids=known_group_ids,
     )
-    await merge_permissions(edges)
-    logger.info(
-        "merged_record_permissions count=%s instances=%s",
-        len(edges),
-        len(instance_rows),
+    logger.info("record_access edges=%s owners=%s instances=%s", len(edges), len(owners), len(instance_rows))
+    return ResourceAccess(
+        resources=list(instance_rows.values()),
+        grants=edges,
+        owners=owners,
+        identities=identities,
+        groups=groups,
     )

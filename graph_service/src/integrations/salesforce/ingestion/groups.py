@@ -7,7 +7,7 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import ConnectionRef, GroupRow, MemberOfRow, merge_groups, merge_member_of
+from integrations.core.graph_writer import ConnectionRef, GroupRow, MemberOfRow
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ids import graph_subject_from_user_or_group_id
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
@@ -98,41 +98,32 @@ def fetch_organization_group_ids(sf: Salesforce) -> set[str]:
     return {str(row["Id"]) for row in query_all(sf, _ORGANIZATION_GROUP_SOQL)}
 
 
-async def ingest_groups(
-    sf: Salesforce,
-    *,
-    connection: ConnectionRef,
-    identity_external_ids: dict[str, str],
-) -> dict[str, str]:
-    groups = query_all(sf, _GROUP_SOQL)
-    members = query_all(sf, _GROUP_MEMBER_SOQL)
-    group_rows = [group_row_from_record(group, connection=connection) for group in groups]
-    await merge_groups(group_rows)
-    known_user_ids = set(identity_external_ids.values())
-    known_group_ids = {row["external_id"] for row in group_rows}
-    member_rows = build_group_member_rows(
-        members,
+def fetch_group_rows(sf: Salesforce, *, connection: ConnectionRef) -> list[GroupRow]:
+    return [group_row_from_record(group, connection=connection) for group in query_all(sf, _GROUP_SOQL)]
+
+
+def fetch_group_member_rows(
+    sf: Salesforce, *, known_user_ids: set[str], known_group_ids: set[str]
+) -> list[MemberOfRow]:
+    """GroupMember rows: users and groups in public groups and queues."""
+    return build_group_member_rows(
+        query_all(sf, _GROUP_MEMBER_SOQL),
         known_user_ids=known_user_ids,
         known_group_ids=known_group_ids,
     )
-    await merge_member_of(member_rows)
-    groups_by_name = {row["name"]: row["external_id"] for row in group_rows}
-    logger.info("merged_groups count=%s member_edges=%s", len(group_rows), len(member_rows))
-    return groups_by_name
 
 
-async def ensure_groups_for_ids(
+def fetch_group_rows_for_ids(
     sf: Salesforce,
     *,
     connection: ConnectionRef,
     group_ids: set[str],
     known_group_ids: set[str],
-) -> None:
+) -> list[GroupRow]:
+    """Groups referenced by grants but not ingested yet."""
     missing = sorted(group_ids - known_group_ids)
     if not missing:
-        return
+        return []
     groups = query_all(sf, build_group_by_ids_soql(missing))
-    rows = [group_row_from_record(group, connection=connection) for group in groups]
-    if rows:
-        await merge_groups(rows)
-        logger.info("ensure_groups_for_ids added=%s", len(rows))
+    logger.info("groups_for_ids added=%s", len(groups))
+    return [group_row_from_record(group, connection=connection) for group in groups]

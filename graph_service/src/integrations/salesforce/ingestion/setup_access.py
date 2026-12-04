@@ -20,8 +20,6 @@ from integrations.core.graph_writer import (
     ConnectionRef,
     PermissionRow,
     ScopeRow,
-    merge_permissions,
-    merge_scopes,
     scope_external_id,
 )
 from integrations.salesforce.client import query_all
@@ -122,7 +120,8 @@ def build_setup_access(
     return list(scopes.values()), edges
 
 
-async def ingest_setup_access(sf: Salesforce, *, connection: ConnectionRef) -> None:
+def fetch_setup_access(sf: Salesforce, *, connection: ConnectionRef) -> tuple[list[ScopeRow], list[PermissionRow]]:
+    """One Scope per app, Apex class, page, custom permission or connected app, and the profiles with access."""
     rows = remap_parent_to_profile(
         query_all(sf, _SETUP_ENTITY_ACCESS_SOQL),
         fetch_profile_id_by_hidden_permission_set(sf),
@@ -134,6 +133,4 @@ async def ingest_setup_access(sf: Salesforce, *, connection: ConnectionRef) -> N
         names=names,
         muting_profile_ids=fetch_muting_profile_ids(sf),
     )
-    await merge_scopes(scopes)
-    await merge_permissions(edges)
-    logger.info("merged_setup_access scopes=%s edges=%s", len(scopes), len(edges))
+    return scopes, edges

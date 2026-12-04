@@ -1,4 +1,4 @@
-"""Ingest record ownership as AppIdentity/Group -[:HAS_PERMISSION {permission: owner}]-> Resource.
+"""Record ownership: the owner (user or queue) holds every permission on the record.
 
 Objects with a Share table already list the owner as an Owner row (see record_access). Custom objects without
 one (public read/write sharing) have no such row, so their owners are read from the records' OwnerId.
@@ -8,9 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from common.permissions import PERMISSION_ALL, PERMISSION_EFFECT_GRANT
-
-from integrations.core.graph_writer import ConnectionRef, PermissionRow, ResourceRow
+from integrations.core.graph_writer import ConnectionRef, ResourceRow
+from integrations.core.pipeline import Ownership
 from integrations.salesforce.ids import graph_subject_from_user_or_group_id
 from integrations.salesforce.ingestion.resources import resource_row_from_record
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
@@ -33,7 +32,7 @@ def resource_row_from_owned_record(
     )
 
 
-def owner_permission_edge_from_record(record: dict[str, Any]) -> PermissionRow | None:
+def ownership_from_record(record: dict[str, Any]) -> Ownership | None:
     owner_id = record.get("OwnerId")
     record_id = record.get("Id")
     if not owner_id or not record_id:
@@ -42,13 +41,10 @@ def owner_permission_edge_from_record(record: dict[str, Any]) -> PermissionRow |
     if subject is None:
         return None
     record_id_str = str(record_id)
-    return PermissionRow(
-        subject_kind=subject.kind,
-        subject_external_id=subject.external_id,
-        subject_app=SALESFORCE_APP,
-        target_kind="resource",
-        target_external_id=record_id_str,
-        permission=PERMISSION_ALL,  # same level as an Owner row in a Share table
-        effect=PERMISSION_EFFECT_GRANT,
+    return Ownership(
+        owner_kind=subject.kind,
+        owner_app=SALESFORCE_APP,
+        owner_external_id=subject.external_id,
+        resource_external_id=record_id_str,
         extra=build_owner_permission_extra(record_id=record_id_str),
     )

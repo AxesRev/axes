@@ -9,13 +9,7 @@ from urllib.parse import quote
 from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceError
 
-from integrations.core.graph_writer import (
-    AppConnectionRow,
-    ConnectionRef,
-    ConnectionTenantRow,
-    merge_app_connections,
-    merge_connections_belong_to_tenants,
-)
+from integrations.core.graph_writer import AppConnectionRow
 from integrations.salesforce.client import describe_global, query_all
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceConnectionExtra, SalesforceRestrictionRule
@@ -72,11 +66,8 @@ def fetch_restriction_rules(sf: Salesforce) -> list[SalesforceRestrictionRule]:
     ]
 
 
-async def upsert_connection(
-    sf: Salesforce,
-    *,
-    tenant_external_id: str,
-) -> ConnectionRef:
+def fetch_connection_row(sf: Salesforce) -> AppConnectionRow:
+    """The org, with its org-wide defaults and restriction rules on ``extra``."""
     org = fetch_organization(sf)
     org_id = str(org["Id"])
     instance_url = str(getattr(sf, "sf_instance", "") or "")
@@ -89,21 +80,9 @@ async def upsert_connection(
         owd=fetch_org_wide_defaults(sf),
         restriction_rules=fetch_restriction_rules(sf),
     )
-    connection_row = AppConnectionRow(
+    return AppConnectionRow(
         app=SALESFORCE_APP,
         external_id=org_id,
         name=SALESFORCE_APP,
         extra=extra.model_dump(),
     )
-    await merge_app_connections([connection_row])
-    await merge_connections_belong_to_tenants(
-        [
-            ConnectionTenantRow(
-                app=SALESFORCE_APP,
-                connection_external_id=org_id,
-                tenant_external_id=tenant_external_id,
-            )
-        ]
-    )
-    logger.info("merged_app_connection org_id=%s name=%s", org_id, SALESFORCE_APP)
-    return ConnectionRef(app=SALESFORCE_APP, external_id=org_id)
