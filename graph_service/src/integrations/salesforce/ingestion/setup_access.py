@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import quote
 
 from common.graph_schema import SCOPE_KIND_SETUP_ENTITY
 from common.permissions import PERMISSION_ENABLED
@@ -37,14 +38,14 @@ logger = logging.getLogger(__name__)
 
 _SETUP_ENTITY_ACCESS_SOQL = "SELECT ParentId, SetupEntityId, SetupEntityType FROM SetupEntityAccess"
 
-# Entity type -> (SOQL returning Id and Name for every entity of the type, use Tooling API).
-_NAME_SOQL_BY_TYPE: dict[str, tuple[str, bool]] = {
-    "TabSet": ("SELECT ApplicationId Id, Label Name FROM AppMenuItem WHERE Type = 'TabSet'", False),
-    "ApexClass": ("SELECT Id, Name FROM ApexClass", False),
-    "ApexPage": ("SELECT Id, Name FROM ApexPage", False),
-    "CustomPermission": ("SELECT Id, MasterLabel Name FROM CustomPermission", False),
-    "ConnectedApplication": ("SELECT Id, Name FROM ConnectedApplication", False),
-    "ExternalClientApplication": ("SELECT Id, MasterLabel Name FROM ExternalClientApplication", True),
+# Entity type -> (SOQL over every entity of the type, its id field, its name field, use Tooling API).
+_NAME_SOURCE_BY_TYPE: dict[str, tuple[str, str, str, bool]] = {
+    "TabSet": ("SELECT ApplicationId, Label FROM AppMenuItem WHERE Type = 'TabSet'", "ApplicationId", "Label", False),
+    "ApexClass": ("SELECT Id, Name FROM ApexClass", "Id", "Name", False),
+    "ApexPage": ("SELECT Id, Name FROM ApexPage", "Id", "Name", False),
+    "CustomPermission": ("SELECT Id, MasterLabel FROM CustomPermission", "Id", "MasterLabel", False),
+    "ConnectedApplication": ("SELECT Id, Name FROM ConnectedApplication", "Id", "Name", False),
+    "ExternalClientApplication": ("SELECT Id, MasterLabel FROM ExternalClientApplication", "Id", "MasterLabel", True),
 }
 
 
@@ -56,7 +57,7 @@ def setup_entity_scope_id(connection: ConnectionRef, entity_type: str, entity_id
 def _rows(sf: Salesforce, soql: str, *, tooling: bool) -> list[dict[str, Any]]:
     if not tooling:
         return query_all(sf, soql)
-    result = sf.toolingexecute("query/?q=" + soql.replace(" ", "+"))
+    result = sf.toolingexecute("query/?q=" + quote(soql))
     return list(result.get("records", [])) if isinstance(result, dict) else []
 
 
@@ -64,18 +65,18 @@ def fetch_entity_names(sf: Salesforce, entity_types: set[str]) -> dict[str, str]
     """Entity Id -> display name, for the types that have a name source; others keep their Id as name."""
     names: dict[str, str] = {}
     for entity_type in sorted(entity_types):
-        source = _NAME_SOQL_BY_TYPE.get(entity_type)
+        source = _NAME_SOURCE_BY_TYPE.get(entity_type)
         if source is None:
             continue
-        soql, tooling = source
+        soql, id_field, name_field, tooling = source
         try:
             rows = _rows(sf, soql, tooling=tooling)
         except SalesforceError as exc:
             logger.warning("setup_entity_names_skip type=%s error=%s", entity_type, exc)
             continue
         for row in rows:
-            if row.get("Id") and row.get("Name"):
-                names[str(row["Id"])[:15]] = str(row["Name"])
+            if row.get(id_field) and row.get(name_field):
+                names[str(row[id_field])[:15]] = str(row[name_field])
     return names
 
 
