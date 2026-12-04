@@ -27,6 +27,7 @@ class EdgeType:
 # Scope.kind values.
 SCOPE_KIND_OBJECT = "object"
 SCOPE_KIND_SYSTEM_PERMISSION = "system_permission"
+SCOPE_KIND_SETUP_ENTITY = "setup_entity"
 
 VERTEX_TYPES: tuple[VertexType, ...] = (
     VertexType("Tenant", "The customer tenant; every AppConnection belongs to it"),
@@ -35,13 +36,28 @@ VERTEX_TYPES: tuple[VertexType, ...] = (
         "Scope",
         "Something access is granted on as a whole, not one record. kind 'object': a record type "
         "(Salesforce object like Account, GitHub repository); kind 'system_permission': an org-wide "
-        "ability with no records (Salesforce 'API Enabled', 'Export Reports')",
+        "ability with no records (Salesforce 'API Enabled', 'Export Reports'); kind 'setup_entity': something "
+        "a user may be allowed to use (Salesforce app, Apex class, Visualforce page, custom permission, connected app)",
         ("kind",),
     ),
     VertexType("Resource", "A concrete record or repository", ("uri", "kind")),
-    VertexType("Profile", "Salesforce profile, permission set or permission set group", ("description", "extra")),
-    VertexType("Group", "Salesforce role/public group/queue or GitHub team", ("description", "extra")),
-    VertexType("AppIdentity", "A user account inside one app", ("kind", "extra")),
+    VertexType(
+        "Profile",
+        "A bundle of permissions that is assigned (Salesforce profile, permission set or permission set group). "
+        "attach_label says how a user gets it; activation_required means assigned users hold it only once activated",
+        ("description", "attach_label", "activation_required", "extra"),
+    ),
+    VertexType(
+        "Group",
+        "Salesforce role/public group/queue or GitHub team; attach_label says how a user gets into it",
+        ("description", "attach_label", "extra"),
+    ),
+    VertexType(
+        "AppIdentity",
+        "A user account inside one app; external is true for outside users (guests, portal users, outside "
+        "collaborators), whom AppConnection org-wide grants do not reach",
+        ("kind", "external", "extra"),
+    ),
     VertexType("Identity", "A person across apps, keyed by lowercased email in external_id", ("kind",)),
 )
 
@@ -63,10 +79,16 @@ EDGE_TYPES: tuple[EdgeType, ...] = (
         "HAS_PERMISSION",
         (
             ("Profile", "Scope"),
+            ("AppConnection", "Scope"),
+            ("AppConnection", "Resource"),
             ("Group", "Resource"),
             ("AppIdentity", "Resource"),
         ),
-        "Access grant; permission is the level, effect is 'grant' or 'mute', extra is JSON text",
+        "Access grant; permission is the level, effect is 'grant' or 'mute', extra is JSON text. "
+        "An AppConnection holds what every non-external identity in it has: AppConnection -> Scope with access_type "
+        "'all_records' is that "
+        "level on every record of the scope (Salesforce org-wide default); AppConnection -> Resource is a record "
+        "shared with the whole org",
         ("permission", "effect", "extra"),
     ),
     EdgeType(
@@ -74,7 +96,19 @@ EDGE_TYPES: tuple[EdgeType, ...] = (
         (("AppIdentity", "Group"), ("Group", "Group"), ("Profile", "Profile")),
         "Membership: user in group, child team in parent team, permission set in permission set group",
     ),
-    EdgeType("ASSIGNED_PROFILE", (("AppIdentity", "Profile"), ("Group", "Profile")), "Profile assignment"),
+    EdgeType(
+        "INHERITS_ACCESS_FROM",
+        (("Scope", "Scope"),),
+        "Records of the child scope have no grants of their own: access to one follows access to its parent record "
+        "through the field (Salesforce master-detail, sharing controlled by parent)",
+        ("field",),
+    ),
+    EdgeType(
+        "ASSIGNED_PROFILE",
+        (("AppIdentity", "Profile"), ("Group", "Profile")),
+        "Profile assignment; expiration_date (ISO date, or null) is when a temporary assignment ends",
+        ("expiration_date",),
+    ),
     EdgeType("HAS_PROFILE", (("Identity", "AppIdentity"),), "Person to their app accounts"),
     EdgeType("MANAGER_OF", (("AppIdentity", "AppIdentity"),), "Manager to direct report"),
 )

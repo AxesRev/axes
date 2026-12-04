@@ -12,16 +12,10 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
+from integrations.core.graph_writer import ManagerOfRow, MemberOfRow
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ingestion.groups import ROLE_AND_SUBORDINATES_GROUP_TYPES, ROLE_GROUP_TYPE
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    ConnectionRef,
-    ManagerOfRow,
-    MemberOfRow,
-    merge_manager_of,
-    merge_member_of,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +119,9 @@ def build_role_group_member_rows(
                     member_kind="identity",
                     member_external_id=str(user["Id"]),
                     member_app=SALESFORCE_APP,
-                    group_external_id=group_id,
+                    container_kind="group",
+                    container_app=SALESFORCE_APP,
+                    container_external_id=group_id,
                 )
             )
     for role in roles:
@@ -140,7 +136,9 @@ def build_role_group_member_rows(
                     member_kind="group",
                     member_external_id=role_group_id,
                     member_app=SALESFORCE_APP,
-                    group_external_id=subtree_group_id,
+                    container_kind="group",
+                    container_app=SALESFORCE_APP,
+                    container_external_id=subtree_group_id,
                 )
             )
         parent_subtree_group_id = subtree_group_by_role.get(str(role.get("ParentRoleId") or ""))
@@ -150,21 +148,21 @@ def build_role_group_member_rows(
                     member_kind="group",
                     member_external_id=subtree_group_id,
                     member_app=SALESFORCE_APP,
-                    group_external_id=parent_subtree_group_id,
+                    container_kind="group",
+                    container_app=SALESFORCE_APP,
+                    container_external_id=parent_subtree_group_id,
                 )
             )
     return rows
 
 
-async def ingest_roles(
-    sf: Salesforce,
-    *,
-    connection: ConnectionRef,  # noqa: ARG001
-) -> None:
-    users = query_all(sf, _USER_SOQL)
-    roles = query_all(sf, _ROLE_SOQL)
-    rows = build_manager_of_rows_from_role_tree(users, roles)
-    await merge_manager_of(rows)
-    member_rows = build_role_group_member_rows(users, roles, query_all(sf, _ROLE_GROUP_SOQL))
-    await merge_member_of(member_rows)
-    logger.info("merged_manager_of count=%s role_group_member_of=%s", len(rows), len(member_rows))
+def fetch_manager_of_rows(sf: Salesforce) -> list[ManagerOfRow]:
+    """Manager -> report pairs from the role tree (every user in a higher role manages those below)."""
+    return build_manager_of_rows_from_role_tree(query_all(sf, _USER_SOQL), query_all(sf, _ROLE_SOQL))
+
+
+def fetch_role_group_member_rows(sf: Salesforce) -> list[MemberOfRow]:
+    """Role group membership, derived from each user's role and the role tree."""
+    return build_role_group_member_rows(
+        query_all(sf, _USER_SOQL), query_all(sf, _ROLE_SOQL), query_all(sf, _ROLE_GROUP_SOQL)
+    )

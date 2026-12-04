@@ -45,6 +45,9 @@ ALLOWED_SHARE_ROW_CAUSES = frozenset(
     }
 )
 
+# Related levels that grant nothing of their own: None, or sharing of that object controlled by its parent.
+_NO_RELATED_ACCESS = frozenset({"None", "ControlledByParent"})
+
 _SHARE_ACCESS_LEVEL_MAP = {
     "Read": PERMISSION_READ,
     "Edit": PERMISSION_EDIT,
@@ -60,6 +63,8 @@ class NormalizedShareAccess:
     access_level: str
     share_id: str
     share_object: str
+    related_access_levels: tuple[tuple[str, str], ...] = ()
+    """(related object, level) the row also grants on the record's children, e.g. AccountShare.ContactAccessLevel."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +73,8 @@ class ShareTableShape:
     target_sobject: str
     parent_id_field: str
     access_level_field: str
+    related_access_fields: tuple[str, ...] = ()
+    """Other *AccessLevel fields on the table (AccountShare: Contact, Opportunity, Case levels)."""
 
 
 def validate_sobject_api_name(name: str) -> str:
@@ -146,11 +153,19 @@ def resolve_share_table_shape(
     else:
         return None
 
+    related_access_fields = tuple(
+        sorted(
+            name
+            for name in field_names
+            if name.endswith("AccessLevel") and name not in {access_level_field, "AccessLevel"}
+        )
+    )
     return ShareTableShape(
         share_object_name=share_object_name,
         target_sobject=target_sobject,
         parent_id_field=parent_id_field,
         access_level_field=access_level_field,
+        related_access_fields=related_access_fields,
     )
 
 
@@ -187,6 +202,7 @@ def normalize_share_access(
     target_sobject: str,
     parent_id_field: str | None = None,
     access_level_field: str | None = None,
+    related_access_fields: tuple[str, ...] = (),
 ) -> NormalizedShareAccess | None:
     """Normalize a Salesforce Share row into graph-ready record access."""
     subject = graph_subject_from_user_or_group_id(str(row.get("UserOrGroupId") or ""))
@@ -213,6 +229,11 @@ def normalize_share_access(
         access_level=normalize_share_access_level(access_value),
         share_id=str(row.get("Id") or ""),
         share_object=share_object_name,
+        related_access_levels=tuple(
+            (field.removesuffix("AccessLevel"), normalize_share_access_level(row[field]))
+            for field in related_access_fields
+            if row.get(field) and row[field] not in _NO_RELATED_ACCESS
+        ),
     )
 
 
@@ -221,6 +242,15 @@ def _queryable_share_object_names(sf: Salesforce) -> set[str]:
         str(summary["name"])
         for summary in describe_global(sf)
         if isinstance(summary.get("name"), str) and summary.get("queryable") and str(summary["name"]).endswith("Share")
+    }
+
+
+def sobjects_with_share_tables(sf: Salesforce) -> set[str]:
+    """SObjects that have a queryable Share table (their owner shows up there as an Owner row)."""
+    return {
+        target
+        for share_name in _queryable_share_object_names(sf)
+        if (target := sobject_for_share_object(share_name)) is not None
     }
 
 

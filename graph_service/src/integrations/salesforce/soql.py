@@ -20,6 +20,8 @@ _USER_BASE_FIELDS = (
     "UserRoleId",
     "ManagerId",
     "IsActive",
+    "UserType",
+    "Profile.UserLicense.Name",
 )
 
 
@@ -55,6 +57,12 @@ def build_group_by_ids_soql(ids: Iterable[str]) -> str:
     return "SELECT Id, Name, DeveloperName, Type, RelatedId FROM Group WHERE Id IN (" + id_clause + ")"  # nosec B608
 
 
+def build_owned_records_soql(*, sobject: str, name_field: str) -> str:
+    validated_sobject = validate_sobject_api_name(sobject)
+    validated_field = validate_field_name(name_field)
+    return "SELECT Id, " + validated_field + ", OwnerId FROM " + validated_sobject  # nosec B608
+
+
 def build_record_names_soql(*, sobject: str, name_field: str, ids: Iterable[str]) -> str:
     validated_sobject = validate_sobject_api_name(sobject)
     validated_field = validate_field_name(name_field)
@@ -74,15 +82,16 @@ def build_share_table_soql(
     share_object_name: str,
     parent_id_field: str,
     access_level_field: str,
+    related_access_fields: tuple[str, ...] = (),
 ) -> str:
     validated_share_object = validate_share_object_api_name(share_object_name)
     parent_field = validate_field_name(parent_id_field)
-    access_field = validate_field_name(access_level_field)
+    access_fields = [validate_field_name(access_level_field), *(validate_field_name(f) for f in related_access_fields)]
     return (
         "SELECT Id, "  # nosec B608
         + parent_field
         + ", UserOrGroupId, RowCause, "
-        + access_field
+        + ", ".join(access_fields)
         + " FROM "
         + validated_share_object
     )

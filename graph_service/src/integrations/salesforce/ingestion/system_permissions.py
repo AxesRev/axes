@@ -13,6 +13,12 @@ from common.graph_schema import SCOPE_KIND_SYSTEM_PERMISSION
 from common.permissions import PERMISSION_ENABLED
 from simple_salesforce import Salesforce
 
+from integrations.core.graph_writer import (
+    ConnectionRef,
+    PermissionRow,
+    ScopeRow,
+    scope_external_id,
+)
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ingestion.permissions import (
     fetch_muting_profile_ids,
@@ -20,15 +26,7 @@ from integrations.salesforce.ingestion.permissions import (
     permission_effect,
     remap_parent_to_profile,
 )
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    ConnectionRef,
-    ProfilePermissionEdgeRow,
-    ScopeRow,
-    merge_profile_permissions,
-    merge_scopes,
-    scope_external_id,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import build_system_permission_extra
 
 logger = logging.getLogger(__name__)
@@ -87,18 +85,20 @@ def build_system_permission_edges(
     connection: ConnectionRef,
     field_names: list[str],
     muting_profile_ids: set[str],
-) -> list[ProfilePermissionEdgeRow]:
-    edges: list[ProfilePermissionEdgeRow] = []
+) -> list[PermissionRow]:
+    edges: list[PermissionRow] = []
     for row in rows:
         profile_id = str(row["ParentId"])
         effect = permission_effect(profile_id, muting_profile_ids)
         for api_name in field_names:
             if row.get(api_name) is True:
                 edges.append(
-                    ProfilePermissionEdgeRow(
-                        profile_external_id=profile_id,
-                        profile_app=SALESFORCE_APP,
-                        resource_external_id=system_permission_scope_id(connection, api_name),
+                    PermissionRow(
+                        subject_kind="profile",
+                        subject_app=SALESFORCE_APP,
+                        subject_external_id=profile_id,
+                        target_kind="scope",
+                        target_external_id=system_permission_scope_id(connection, api_name),
                         permission=PERMISSION_ENABLED,
                         effect=effect,
                         extra=build_system_permission_extra(api_name),
@@ -107,9 +107,11 @@ def build_system_permission_edges(
     return edges
 
 
-async def ingest_system_permissions(sf: Salesforce, *, connection: ConnectionRef) -> None:
+def fetch_system_permissions(
+    sf: Salesforce, *, connection: ConnectionRef
+) -> tuple[list[ScopeRow], list[PermissionRow]]:
+    """One Scope per system permission, and the profiles that enable it."""
     fields = system_permission_fields(list(sf.PermissionSet.describe().get("fields", [])))
-    await merge_scopes(system_permission_scope_rows(connection, fields))
 
     field_names = [api_name for api_name, _label in fields]
     rows = remap_parent_to_profile(
@@ -122,5 +124,4 @@ async def ingest_system_permissions(sf: Salesforce, *, connection: ConnectionRef
         field_names=field_names,
         muting_profile_ids=fetch_muting_profile_ids(sf),
     )
-    await merge_profile_permissions(edges)
-    logger.info("merged_system_permissions scopes=%s edges=%s", len(fields), len(edges))
+    return system_permission_scope_rows(connection, fields), edges

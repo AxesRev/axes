@@ -17,13 +17,9 @@ from common.permissions import (
 )
 from simple_salesforce import Salesforce
 
+from integrations.core.graph_writer import PermissionRow
 from integrations.salesforce.client import query_all, query_muting_permission_set_links
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    ConnectionRef,
-    ProfilePermissionEdgeRow,
-    merge_profile_permissions,
-)
+from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import build_field_permission_extra, build_object_permission_extra
 
 logger = logging.getLogger(__name__)
@@ -74,18 +70,20 @@ def build_object_permission_edges(
     *,
     scope_external_id: str,
     muting_profile_ids: set[str],
-) -> list[ProfilePermissionEdgeRow]:
+) -> list[PermissionRow]:
     profile_id = str(record["ParentId"])
     effect = permission_effect(profile_id, muting_profile_ids)
     extra = build_object_permission_extra()
-    edges: list[ProfilePermissionEdgeRow] = []
+    edges: list[PermissionRow] = []
     for field_name, permission_name in _OBJECT_FLAG_MAP:
         if record.get(field_name):
             edges.append(
-                ProfilePermissionEdgeRow(
-                    profile_external_id=profile_id,
-                    profile_app=SALESFORCE_APP,
-                    resource_external_id=scope_external_id,
+                PermissionRow(
+                    subject_kind="profile",
+                    subject_app=SALESFORCE_APP,
+                    subject_external_id=profile_id,
+                    target_kind="scope",
+                    target_external_id=scope_external_id,
                     permission=permission_name,
                     effect=effect,
                     extra=extra,
@@ -99,7 +97,7 @@ def build_field_permission_edges(
     *,
     scopes_by_name: dict[str, str],
     muting_profile_ids: set[str],
-) -> list[ProfilePermissionEdgeRow]:
+) -> list[PermissionRow]:
     grouped: dict[tuple[str, str, str, str], list[str]] = {}
     for record in records:
         profile_id = str(record["ParentId"])
@@ -117,14 +115,16 @@ def build_field_permission_edges(
             key = (profile_id, scope_id, PERMISSION_EDIT, permission_effect(profile_id, muting_profile_ids))
             grouped.setdefault(key, []).append(field_name)
 
-    edges: list[ProfilePermissionEdgeRow] = []
+    edges: list[PermissionRow] = []
     for (profile_id, scope_id, permission_name, effect), fields in grouped.items():
         unique_fields = sorted(set(fields))
         edges.append(
-            ProfilePermissionEdgeRow(
-                profile_external_id=profile_id,
-                profile_app=SALESFORCE_APP,
-                resource_external_id=scope_id,
+            PermissionRow(
+                subject_kind="profile",
+                subject_app=SALESFORCE_APP,
+                subject_external_id=profile_id,
+                target_kind="scope",
+                target_external_id=scope_id,
                 permission=permission_name,
                 effect=effect,
                 extra=build_field_permission_extra(*unique_fields),
@@ -159,17 +159,13 @@ def remap_parent_to_profile(
     return remapped
 
 
-async def ingest_permissions(
-    sf: Salesforce,
-    *,
-    connection: ConnectionRef,  # noqa: ARG001
-    scopes_by_name: dict[str, str],
-) -> None:
+def fetch_object_permission_grants(sf: Salesforce, *, scopes_by_name: dict[str, str]) -> list[PermissionRow]:
+    """Object and field permissions of every profile, permission set and permission set group."""
     muting_profile_ids = fetch_muting_profile_ids(sf)
     profile_id_by_hidden_permission_set = fetch_profile_id_by_hidden_permission_set(sf)
     object_records = remap_parent_to_profile(query_all(sf, _OBJECT_PERM_SOQL), profile_id_by_hidden_permission_set)
     field_records = remap_parent_to_profile(query_all(sf, _FIELD_PERM_SOQL), profile_id_by_hidden_permission_set)
-    edges: list[ProfilePermissionEdgeRow] = []
+    edges: list[PermissionRow] = []
     for record in object_records:
         sobject_type = str(record["SobjectType"])
         scope_id = scopes_by_name.get(sobject_type)
@@ -189,5 +185,4 @@ async def ingest_permissions(
             muting_profile_ids=muting_profile_ids,
         )
     )
-    await merge_profile_permissions(edges)
-    logger.info("merged_profile_permissions count=%s", len(edges))
+    return edges
