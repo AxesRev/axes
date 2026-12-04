@@ -24,8 +24,9 @@ _PROFILE_SOQL = "SELECT Id, Name, Description FROM Profile"
 _PERMISSION_SET_SOQL = """
 SELECT Id, Name, Description, IsOwnedByProfile
 FROM PermissionSet
-WHERE IsOwnedByProfile = false
+WHERE IsOwnedByProfile = false AND Type != 'Group'
 """
+# Type 'Group' sets are a permission set group's hidden combined set; the group's own 0PG node stands for it.
 _PERMISSION_SET_GROUP_SOQL = "SELECT Id, MasterLabel, Description FROM PermissionSetGroup"
 _GROUP_COMPONENT_SOQL = "SELECT Id, PermissionSetGroupId, PermissionSetId FROM PermissionSetGroupComponent"
 

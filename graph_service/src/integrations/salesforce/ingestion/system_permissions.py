@@ -16,7 +16,7 @@ from simple_salesforce import Salesforce
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ingestion.permissions import (
     fetch_muting_profile_ids,
-    fetch_profile_id_by_owned_permission_set,
+    fetch_profile_id_by_hidden_permission_set,
     permission_effect,
     remap_parent_to_profile,
 )
@@ -114,7 +114,7 @@ async def ingest_system_permissions(sf: Salesforce, *, connection: ConnectionRef
     field_names = [api_name for api_name, _label in fields]
     rows = remap_parent_to_profile(
         fetch_permission_set_flags(sf, field_names),
-        fetch_profile_id_by_owned_permission_set(sf),
+        fetch_profile_id_by_hidden_permission_set(sf),
     )
     edges = build_system_permission_edges(
         rows,

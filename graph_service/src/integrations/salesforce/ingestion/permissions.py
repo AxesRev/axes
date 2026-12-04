@@ -40,9 +40,14 @@ SELECT ParentId, SobjectType, Field, PermissionsRead, PermissionsEdit
 FROM FieldPermissions
 """
 
-# A profile's object/field permissions hang off a hidden permission set the profile owns, so
-# ObjectPermissions/FieldPermissions.ParentId is that 0PS id, while Profile nodes use the 00e profile id.
-_PROFILE_OWNED_PERMISSION_SET_SOQL = "SELECT Id, ProfileId FROM PermissionSet WHERE IsOwnedByProfile = true"
+# Profiles and permission set groups keep their permissions on a hidden permission set: one the profile owns,
+# and one of Type 'Group' that holds the group's combined permissions (components minus muting). So
+# ObjectPermissions/FieldPermissions.ParentId is that 0PS id, while the graph's Profile node is the 00e / 0PG id.
+_HIDDEN_PERMISSION_SET_SOQL = """
+SELECT Id, ProfileId, PermissionSetGroupId
+FROM PermissionSet
+WHERE IsOwnedByProfile = true OR Type = 'Group'
+"""
 
 _OBJECT_FLAG_MAP: tuple[tuple[str, str], ...] = (
     ("PermissionsRead", PERMISSION_READ),
@@ -133,22 +138,23 @@ def fetch_muting_profile_ids(sf: Salesforce) -> set[str]:
     return {str(row["PermissionSetId"]) for row in rows}
 
 
-def fetch_profile_id_by_owned_permission_set(sf: Salesforce) -> dict[str, str]:
+def fetch_profile_id_by_hidden_permission_set(sf: Salesforce) -> dict[str, str]:
+    """Hidden permission set id -> the profile (00e) or permission set group (0PG) it belongs to."""
     return {
-        str(row["Id"]): str(row["ProfileId"])
-        for row in query_all(sf, _PROFILE_OWNED_PERMISSION_SET_SOQL)
-        if row.get("ProfileId")
+        str(row["Id"]): str(row.get("ProfileId") or row["PermissionSetGroupId"])
+        for row in query_all(sf, _HIDDEN_PERMISSION_SET_SOQL)
+        if row.get("ProfileId") or row.get("PermissionSetGroupId")
     }
 
 
 def remap_parent_to_profile(
     records: list[dict[str, Any]],
-    profile_id_by_owned_permission_set: dict[str, str],
+    profile_id_by_hidden_permission_set: dict[str, str],
 ) -> list[dict[str, Any]]:
-    """Point rows owned by a profile's hidden permission set at the Profile id the graph uses."""
+    """Point rows of a profile's or permission set group's hidden permission set at the id the graph uses."""
     remapped: list[dict[str, Any]] = []
     for record in records:
-        profile_id = profile_id_by_owned_permission_set.get(str(record["ParentId"]))
+        profile_id = profile_id_by_hidden_permission_set.get(str(record["ParentId"]))
         remapped.append({**record, "ParentId": profile_id} if profile_id else record)
     return remapped
 
@@ -160,9 +166,9 @@ async def ingest_permissions(
     scopes_by_name: dict[str, str],
 ) -> None:
     muting_profile_ids = fetch_muting_profile_ids(sf)
-    profile_id_by_owned_permission_set = fetch_profile_id_by_owned_permission_set(sf)
-    object_records = remap_parent_to_profile(query_all(sf, _OBJECT_PERM_SOQL), profile_id_by_owned_permission_set)
-    field_records = remap_parent_to_profile(query_all(sf, _FIELD_PERM_SOQL), profile_id_by_owned_permission_set)
+    profile_id_by_hidden_permission_set = fetch_profile_id_by_hidden_permission_set(sf)
+    object_records = remap_parent_to_profile(query_all(sf, _OBJECT_PERM_SOQL), profile_id_by_hidden_permission_set)
+    field_records = remap_parent_to_profile(query_all(sf, _FIELD_PERM_SOQL), profile_id_by_hidden_permission_set)
     edges: list[ProfilePermissionEdgeRow] = []
     for record in object_records:
         sobject_type = str(record["SobjectType"])

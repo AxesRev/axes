@@ -18,7 +18,9 @@ from integrations.salesforce.ingestion.shared import (
 
 logger = logging.getLogger(__name__)
 
-_ASSIGNMENT_SOQL = "SELECT Id, AssigneeId, PermissionSetId FROM PermissionSetAssignment"
+# Assigning a permission set group stores its hidden combined set in PermissionSetId and the group in
+# PermissionSetGroupId; the graph links the user to the group's 0PG node.
+_ASSIGNMENT_SOQL = "SELECT Id, AssigneeId, PermissionSetId, PermissionSetGroupId FROM PermissionSetAssignment"
 _USER_PROFILE_SOQL = "SELECT Id, ProfileId FROM User WHERE IsActive = true AND ProfileId != null"
 
 
@@ -29,7 +31,7 @@ def build_assignment_rows(
     rows: list[AssignedProfileRow] = []
     for assignment in assignments:
         assignee_id = str(assignment["AssigneeId"])
-        profile_id = str(assignment["PermissionSetId"])
+        profile_id = str(assignment.get("PermissionSetGroupId") or assignment["PermissionSetId"])
         subject = graph_subject_from_user_or_group_id(assignee_id)
         if subject is None:
             continue
