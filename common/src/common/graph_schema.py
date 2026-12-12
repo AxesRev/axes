@@ -43,7 +43,8 @@ VERTEX_TYPES: tuple[VertexType, ...] = (
     VertexType("Resource", "A concrete record or repository", ("uri", "kind")),
     VertexType(
         "Profile",
-        "A bundle of permissions that is assigned (Salesforce profile, permission set or permission set group). "
+        "A bundle of permissions that is assigned (Salesforce profile, permission set or permission set group, GitHub "
+        "organization owner role). "
         "attach_label says how a user gets it; activation_required means assigned users hold it only once activated",
         ("description", "attach_label", "activation_required", "extra"),
     ),

@@ -46,7 +46,7 @@ class FakeGithub:
             html_url="https://x",
             avatar_url=None,
             default_repository_permission="read",
-            get_members=lambda: [self.ann],
+            get_members=lambda role="all": [self.ann],
             get_teams=lambda: [team],
         )
         self.requester = SimpleNamespace(graphql_query=self._graphql)
@@ -59,13 +59,29 @@ class FakeGithub:
 
     def _graphql(self, query: str, _variables: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         if "collaborators" in query:
-            return {}, {"data": {"repo0": {"collaborators": {"edges": [_edge("WRITE", login="eve")]}}}}
+            assert "affiliation: DIRECT" in query
+            if 'after: "page2"' in query:
+                # Maintain on the repository, and more through a team.
+                edges = [_collaborator("eve", "ADMIN", Repository="maintain", Team="admin")]
+                return {}, {"data": {"repo0": {"collaborators": {"edges": edges, "pageInfo": {"hasNextPage": False}}}}}
+            # Nothing on the repository itself: ann has it as an org owner.
+            edges = [_collaborator("ann", "ADMIN", Organization="admin")]
+            page_info = {"hasNextPage": True, "endCursor": "page2"}
+            return {}, {"data": {"repo0": {"collaborators": {"edges": edges, "pageInfo": page_info}}}}
         repos = {"edges": [_edge("ADMIN", name="axes", owner={"login": "acme"})]}
         return {}, {"data": {"organization": {"teams": {"edges": [{"node": {"slug": "core", "repositories": repos}}]}}}}
 
 
 def _edge(permission: str, **node: Any) -> dict[str, Any]:
     return {"permission": permission, "node": node}
+
+
+def _collaborator(login: str, permission: str, **role_by_source: str) -> dict[str, Any]:
+    sources = [
+        {"permission": "WRITE", "roleName": role, "source": {"__typename": source}}
+        for source, role in role_by_source.items()
+    ]
+    return {"permission": permission, "node": {"login": login}, "permissionSources": sources}
 
 
 @pytest.mark.unit
@@ -79,9 +95,11 @@ async def test_github_ingestion(graph_calls: list[Any]) -> None:
     assert _edges(graph_calls, "MEMBER_OF", "member_external_id", "container_external_id") == {("1", "10")}
     assert _edges(graph_calls, "HAS_PERMISSION", *GRANT) == {
         ("connection", "42", "github:42:repository", "READ", "all_records"),
-        ("identity", "2", "99", "WRITE", "record"),
+        ("profile", "42:owner", "github:42:repository", "ADMIN", "all_records"),
+        ("identity", "2", "99", "MAINTAIN", "record"),
         ("group", "10", "99", "ADMIN", "record"),
     }
+    assert _edges(graph_calls, "ASSIGNED_PROFILE", "subject_external_id", "profile_external_id") == {("1", "42:owner")}
     identities = {
         row["external_id"]: row["external"]
         for query, rows in graph_calls

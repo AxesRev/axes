@@ -19,12 +19,25 @@ from integrations.github.ingestion.users import fetch_users, identity_row_from_g
 logger = logging.getLogger(__name__)
 
 DEFAULT_REPO_BATCH_SIZE = 25
+# Only people given access on the repository itself. What everyone has through the org (base permission, owners) is
+# one org-level edge, and team access is on the team, so copying either to each person would store members x repos.
 _COLLABORATORS_FRAGMENT = """
-    collaborators(first: 100) {
+    collaborators(first: 100, affiliation: %(affiliation)s, after: %(after)s) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
       edges {
         permission
         node {
           login
+        }
+        permissionSources {
+          permission
+          roleName
+          source {
+            __typename
+          }
         }
       }
     }"""
@@ -70,19 +83,30 @@ def repo_alias(index: int) -> str:
     return f"repo{index}"
 
 
-def build_repo_collaborators_graphql(repos: list[Repository]) -> str:
-    """Build a multi-repo GraphQL query for direct collaborator access."""
-    if not repos:
+@dataclass(frozen=True)
+class CollaboratorPage:
+    """One page of a repository's collaborators to read; ``after`` is None for the first."""
+
+    repo: Repository
+    after: str | None = None
+
+
+def build_repo_collaborators_graphql(pages: list[CollaboratorPage], *, affiliation: str) -> str:
+    """Build a multi-repo GraphQL query for collaborator access."""
+    if not pages:
         return "query { __typename }"
 
     blocks: list[str] = []
-    for index, repo in enumerate(repos):
-        owner, name = repo.full_name.split("/", 1)
-        alias = repo_alias(index)
+    for index, page in enumerate(pages):
+        owner, name = page.repo.full_name.split("/", 1)
+        fragment = _COLLABORATORS_FRAGMENT % {
+            "affiliation": affiliation,
+            "after": gql_string(page.after) if page.after else "null",
+        }
         blocks.append(
             f"""
-  {alias}: repository(owner: {gql_string(owner)}, name: {gql_string(name)}) {{
-{_COLLABORATORS_FRAGMENT}
+  {repo_alias(index)}: repository(owner: {gql_string(owner)}, name: {gql_string(name)}) {{
+{fragment}
   }}"""
         )
 
@@ -99,25 +123,29 @@ def build_org_team_permissions_graphql(org_login: str) -> str:
 
 
 def parse_repo_collaborator_permissions_response(
-    repos: list[Repository],
+    pages: list[CollaboratorPage],
     response: dict[str, object],
-) -> list[RepoPermissionGrant]:
-    """Parse collaborator permissions from a batched repository query."""
+) -> tuple[list[RepoPermissionGrant], list[CollaboratorPage]]:
+    """Grants in a batched collaborators response, and the pages still to read."""
     data = response.get("data")
     if not isinstance(data, dict):
         logger.warning("permissions_graphql_missing_data")
-        return []
+        return [], []
 
     grants: list[RepoPermissionGrant] = []
-    for index, repo in enumerate(repos):
+    next_pages: list[CollaboratorPage] = []
+    for index, page in enumerate(pages):
         repo_data = data.get(repo_alias(index))
         if not isinstance(repo_data, dict):
-            logger.warning("permissions_graphql_repo_missing full_name=%s", repo.full_name)
+            logger.warning("permissions_graphql_repo_missing full_name=%s", page.repo.full_name)
             continue
 
-        grants.extend(_parse_collaborator_grants(repo.full_name, repo_data))
+        grants.extend(_parse_collaborator_grants(page.repo.full_name, repo_data))
+        page_info = (repo_data.get("collaborators") or {}).get("pageInfo") or {}
+        if page_info.get("hasNextPage") and page_info.get("endCursor"):
+            next_pages.append(CollaboratorPage(page.repo, after=page_info["endCursor"]))
 
-    return grants
+    return grants, next_pages
 
 
 def parse_org_team_permissions_response(
@@ -214,15 +242,21 @@ def fetch_repo_permissions(
     org_login: str | None = None,
     batch_size: int = DEFAULT_REPO_BATCH_SIZE,
 ) -> list[RepoPermissionGrant]:
-    """Fetch collaborator and team permissions for repositories via GraphQL."""
+    """Fetch direct collaborator and team permissions for repositories via GraphQL."""
     grants: list[RepoPermissionGrant] = []
     target_repo_uris = {repo.full_name for repo in repos}
 
-    for start in range(0, len(repos), batch_size):
-        batch = repos[start : start + batch_size]
-        query = build_repo_collaborators_graphql(batch)
-        _headers, response = gh.requester.graphql_query(query, {})
-        grants.extend(parse_repo_collaborator_permissions_response(batch, response))
+    # DIRECT is defined for an organization's repositories; a user's repositories have no org or teams to leave out.
+    affiliation = "DIRECT" if org_login is not None else "ALL"
+    pages = [CollaboratorPage(repo) for repo in repos]
+    while pages:
+        batch, pages = pages[:batch_size], pages[batch_size:]
+        _headers, response = gh.requester.graphql_query(
+            build_repo_collaborators_graphql(batch, affiliation=affiliation), {}
+        )
+        batch_grants, next_pages = parse_repo_collaborator_permissions_response(batch, response)
+        grants.extend(batch_grants)
+        pages.extend(next_pages)
 
     if org_login is not None:
         query = build_org_team_permissions_graphql(org_login)
@@ -321,6 +355,23 @@ def fetch_repo_access(
     )
 
 
+def _direct_permission(edge: dict[str, object]) -> str | None:
+    """The permission given on the repository itself, or None when all of it comes from the org or a team.
+
+    ``edge.permission`` is the highest of every source, so it is used only when GitHub lists no sources.
+    """
+    sources = edge.get("permissionSources")
+    if not isinstance(sources, list) or not sources:
+        permission = edge.get("permission")
+        return permission if isinstance(permission, str) else None
+    for source in sources:
+        if source["source"]["__typename"] == "Repository":
+            # source.permission has no triage or maintain, the role name does; a custom role keeps its base permission.
+            role = str(source.get("roleName") or "").upper()
+            return role if role in PERMISSION_TYPES_BY_APP["github"] else str(source["permission"])
+    return None
+
+
 def _parse_collaborator_grants(repo_full_name: str, repo_data: dict[str, object]) -> list[RepoPermissionGrant]:
     collaborators = repo_data.get("collaborators")
     if not isinstance(collaborators, dict):
@@ -334,7 +385,7 @@ def _parse_collaborator_grants(repo_full_name: str, repo_data: dict[str, object]
     for edge in edges:
         if not isinstance(edge, dict):
             continue
-        permission = edge.get("permission")
+        permission = _direct_permission(edge)
         node = edge.get("node")
         if not isinstance(permission, str) or not isinstance(node, dict):
             continue

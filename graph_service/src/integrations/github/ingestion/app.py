@@ -18,14 +18,18 @@ from github.Repository import Repository
 from integrations.core.graph_writer import (
     AppConnectionRow,
     AppIdentityRow,
+    AssignedProfileRow,
     GroupRow,
     MemberOfRow,
+    PermissionRow,
+    ProfileRow,
     ResourceRow,
     ScopeRow,
 )
 from integrations.core.pipeline import AppIngestion, IngestionContext, OrgWideGrant, ResourceAccess, config_str
 from integrations.github.ingestion.base_permission import fetch_base_permission_grants
 from integrations.github.ingestion.org import connection_row_from_account
+from integrations.github.ingestion.owners import fetch_owner_assignments, owner_grant, owner_profile_row
 from integrations.github.ingestion.permissions import fetch_repo_access
 from integrations.github.ingestion.repos import resource_row_from_github
 from integrations.github.ingestion.scopes import scope_rows_for_connection
@@ -91,6 +95,10 @@ class GithubIngestion(AppIngestion):
     async def groups(self, ctx: IngestionContext) -> list[GroupRow]:
         return [group_row_from_record(team) for team in self.teams]
 
+    async def profiles(self, ctx: IngestionContext) -> list[ProfileRow]:
+        """The organization owner role. A user account has none."""
+        return [owner_profile_row(ctx.connection)] if self.org_login else []
+
     async def scopes(self, ctx: IngestionContext) -> list[ScopeRow]:
         return scope_rows_for_connection(ctx.connection)
 
@@ -104,12 +112,20 @@ class GithubIngestion(AppIngestion):
             identity_external_ids=self.identity_ids_by_login,
         )
 
+    async def profile_assignments(self, ctx: IngestionContext) -> list[AssignedProfileRow]:
+        if not self.org_login:
+            return []
+        return fetch_owner_assignments(self.gh, self.account, connection=ctx.connection)
+
+    async def profile_grants(self, ctx: IngestionContext) -> list[PermissionRow]:
+        return [owner_grant(ctx.connection)] if self.org_login else []
+
     async def org_wide_grants(self, ctx: IngestionContext) -> list[OrgWideGrant]:
         """The org's base permission: what every member has on every repository."""
         return fetch_base_permission_grants(self.gh, self.account, connection=ctx.connection)
 
     async def resource_access(self, ctx: IngestionContext) -> ResourceAccess:
-        """Collaborators and teams on each repository."""
+        """People given access on a repository itself, and teams."""
         return fetch_repo_access(
             self.gh,
             self.repos,
