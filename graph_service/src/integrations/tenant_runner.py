@@ -4,113 +4,64 @@ from __future__ import annotations
 
 import logging
 
-from integrations.app_names import GITHUB_APP_NAME, SALESFORCE_APP_NAME, SLACK_APP_NAME
-from integrations.github.ingestion.installation import fetch_installation
+from integrations.apps import INGESTION_BY_APP
+from integrations.core.pipeline import run_ingestion
 from integrations.graph_db import tenant_graph
-from integrations.salesforce.run import run_salesforce_ingestion
-from integrations.tenant_plans import (
-    AppIntegrationPlan,
-    TenantFetchPlan,
-    github_installation_id,
-    load_tenant_fetch_plans,
-    salesforce_fetch_credentials,
-)
+from integrations.tenant_plans import AppIntegrationPlan, TenantFetchPlan, load_tenant_fetch_plans
 
 logger = logging.getLogger(__name__)
 
 
-async def fetch_tenant(plan: TenantFetchPlan) -> None:
-    """Ingest graph data for each app integration configured on a tenant."""
+async def _fetch_integration(
+    plan: TenantFetchPlan, integration: AppIntegrationPlan, *, skip_resource_access: bool
+) -> bool:
+    """Ingest one app of a tenant. False when the app has no ingestion or its config is incomplete."""
+    app_name = integration.app_name
+    ingestion_class = INGESTION_BY_APP.get(app_name)
+    if ingestion_class is None:
+        logger.info("app_fetch_skipped_no_ingestion app=%s tenant_id=%s", app_name, plan.tenant_id)
+        return False
+    ingestion = ingestion_class.from_config(integration.config)
+    if ingestion is None:
+        logger.warning("app_fetch_skipped_incomplete_config app=%s tenant_id=%s", app_name, plan.tenant_id)
+        return False
+
+    logger.info("app_fetch_start app=%s tenant_id=%s", app_name, plan.tenant_id)
+    ctx = await run_ingestion(
+        ingestion,
+        tenant_id=plan.tenant_id,
+        tenant_name=plan.tenant_name,
+        skip_resource_access=skip_resource_access,
+    )
+    logger.info(
+        "app_fetch_complete app=%s tenant_id=%s connection=%s",
+        app_name,
+        plan.tenant_id,
+        ctx.connection["external_id"],
+    )
+    return True
+
+
+async def fetch_tenant(plan: TenantFetchPlan, *, skip_resource_access: bool = False) -> int:
+    """Rebuild a tenant's graph from its app integrations. Returns how many apps were ingested."""
     if not plan.integrations:
         logger.info("tenant_fetch_skipped_no_integrations tenant_id=%s name=%s", plan.tenant_id, plan.tenant_name)
-        return
+        return 0
 
-    logger.info(
-        "tenant_fetch_start tenant_id=%s name=%s apps=%s",
-        plan.tenant_id,
-        plan.tenant_name,
-        [integration.app_name for integration in plan.integrations],
-    )
-
+    ingested = 0
     async with tenant_graph(plan.tenant_id):
         for integration in plan.integrations:
-            if integration.app_name == GITHUB_APP_NAME:
-                await _fetch_github_integration(plan, integration)
-            elif integration.app_name == SALESFORCE_APP_NAME:
-                await _fetch_salesforce_integration(plan, integration)
-            elif integration.app_name == SLACK_APP_NAME:
-                logger.debug(
-                    "tenant_fetch_skip_slack_no_graph_ingest tenant_id=%s",
-                    plan.tenant_id,
-                )
-            else:
-                logger.warning(
-                    "tenant_fetch_unknown_app tenant_id=%s app_name=%s",
-                    plan.tenant_id,
-                    integration.app_name,
-                )
-
-    logger.info("tenant_fetch_complete tenant_id=%s", plan.tenant_id)
+            ingested += await _fetch_integration(plan, integration, skip_resource_access=skip_resource_access)
+    logger.info("tenant_fetch_complete tenant_id=%s apps=%s", plan.tenant_id, ingested)
+    return ingested
 
 
-async def _fetch_github_integration(plan: TenantFetchPlan, integration: AppIntegrationPlan) -> None:
-    installation_id = github_installation_id(integration)
-    if installation_id is None:
-        logger.warning(
-            "github_fetch_skipped_missing_installation_id tenant_id=%s",
-            plan.tenant_id,
-        )
-        return
-
-    logger.info(
-        "github_fetch_start tenant_id=%s installation_id=%s",
-        plan.tenant_id,
-        installation_id,
-    )
-    await fetch_installation(
-        installation_id,
-        tenant_id=plan.tenant_id,
-        tenant_name=plan.tenant_name,
-    )
-    logger.info(
-        "github_fetch_complete tenant_id=%s installation_id=%s",
-        plan.tenant_id,
-        installation_id,
-    )
-
-
-async def _fetch_salesforce_integration(plan: TenantFetchPlan, integration: AppIntegrationPlan) -> None:
-    credentials = salesforce_fetch_credentials(integration)
-    if credentials is None:
-        logger.warning(
-            "salesforce_fetch_skipped_incomplete_app_integration tenant_id=%s "
-            "(connect Salesforce in the webapp to set org_id and integration_username)",
-            plan.tenant_id,
-        )
-        return
-
-    org_id, username = credentials
-    logger.info(
-        "salesforce_fetch_start tenant_id=%s org_id=%s username=%s",
-        plan.tenant_id,
-        org_id,
-        username,
-    )
-    await run_salesforce_ingestion(
-        tenant_id=plan.tenant_id,
-        tenant_name=plan.tenant_name,
-        org_id=org_id,
-        integration_username=username,
-        skip_record_access=False,
-    )
-
-
-async def fetch_all_tenants() -> None:
-    """Load tenants from Postgres and ingest each tenant's configured apps."""
+async def fetch_all_tenants(*, app: str | None = None, skip_resource_access: bool = False) -> int:
+    """Load tenants from Postgres and ingest each tenant's apps, or only ``app``. Returns how many were ingested."""
     plans = await load_tenant_fetch_plans()
     if not plans:
         logger.warning("no_tenants_in_database")
-        return
-
-    for plan in plans:
-        await fetch_tenant(plan)
+    if app is not None:
+        for plan in plans:
+            plan.integrations = [item for item in plan.integrations if item.app_name == app]
+    return sum([await fetch_tenant(plan, skip_resource_access=skip_resource_access) for plan in plans])

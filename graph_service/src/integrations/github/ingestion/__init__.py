@@ -1,7 +1,1 @@
-"""GitHub installation → tenant graph ingestion."""
-
-from __future__ import annotations
-
-from integrations.github.ingestion.installation import fetch_installation
-
-__all__ = ["fetch_installation"]
+"""GitHub ingestion: ``app.py`` implements each access pattern."""

@@ -6,30 +6,38 @@ import logging
 from dataclasses import dataclass
 from typing import Literal
 
-from common.permissions import PERMISSION_TYPES_BY_APP
+from common.permissions import ACCESS_RECORD, PERMISSION_EFFECT_GRANT, PERMISSION_TYPES_BY_APP
 from github import GithubException
 from github.MainClass import Github
 from github.Repository import Repository
 
-from integrations.github.ingestion.shared import (
-    ConnectionRef,
-    GroupRow,
-    PermissionEdgeRow,
-    gql_string,
-    merge_groups,
-    merge_resource_permissions,
-)
-from integrations.github.ingestion.users import ensure_identities_for_logins
+from integrations.core.graph_writer import GroupRow, PermissionRow
+from integrations.core.pipeline import ResourceAccess
+from integrations.github.ingestion.shared import gql_string
+from integrations.github.ingestion.users import fetch_users, identity_row_from_github
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_REPO_BATCH_SIZE = 25
+# Only people given access on the repository itself. What everyone has through the org (base permission, owners) is
+# one org-level edge, and team access is on the team, so copying either to each person would store members x repos.
 _COLLABORATORS_FRAGMENT = """
-    collaborators(first: 100) {
+    collaborators(first: 100, affiliation: %(affiliation)s, after: %(after)s) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
       edges {
         permission
         node {
           login
+        }
+        permissionSources {
+          permission
+          roleName
+          source {
+            __typename
+          }
         }
       }
     }"""
@@ -75,19 +83,30 @@ def repo_alias(index: int) -> str:
     return f"repo{index}"
 
 
-def build_repo_collaborators_graphql(repos: list[Repository]) -> str:
-    """Build a multi-repo GraphQL query for direct collaborator access."""
-    if not repos:
+@dataclass(frozen=True)
+class CollaboratorPage:
+    """One page of a repository's collaborators to read; ``after`` is None for the first."""
+
+    repo: Repository
+    after: str | None = None
+
+
+def build_repo_collaborators_graphql(pages: list[CollaboratorPage], *, affiliation: str) -> str:
+    """Build a multi-repo GraphQL query for collaborator access."""
+    if not pages:
         return "query { __typename }"
 
     blocks: list[str] = []
-    for index, repo in enumerate(repos):
-        owner, name = repo.full_name.split("/", 1)
-        alias = repo_alias(index)
+    for index, page in enumerate(pages):
+        owner, name = page.repo.full_name.split("/", 1)
+        fragment = _COLLABORATORS_FRAGMENT % {
+            "affiliation": affiliation,
+            "after": gql_string(page.after) if page.after else "null",
+        }
         blocks.append(
             f"""
-  {alias}: repository(owner: {gql_string(owner)}, name: {gql_string(name)}) {{
-{_COLLABORATORS_FRAGMENT}
+  {repo_alias(index)}: repository(owner: {gql_string(owner)}, name: {gql_string(name)}) {{
+{fragment}
   }}"""
         )
 
@@ -104,25 +123,29 @@ def build_org_team_permissions_graphql(org_login: str) -> str:
 
 
 def parse_repo_collaborator_permissions_response(
-    repos: list[Repository],
+    pages: list[CollaboratorPage],
     response: dict[str, object],
-) -> list[RepoPermissionGrant]:
-    """Parse collaborator permissions from a batched repository query."""
+) -> tuple[list[RepoPermissionGrant], list[CollaboratorPage]]:
+    """Grants in a batched collaborators response, and the pages still to read."""
     data = response.get("data")
     if not isinstance(data, dict):
         logger.warning("permissions_graphql_missing_data")
-        return []
+        return [], []
 
     grants: list[RepoPermissionGrant] = []
-    for index, repo in enumerate(repos):
+    next_pages: list[CollaboratorPage] = []
+    for index, page in enumerate(pages):
         repo_data = data.get(repo_alias(index))
         if not isinstance(repo_data, dict):
-            logger.warning("permissions_graphql_repo_missing full_name=%s", repo.full_name)
+            logger.warning("permissions_graphql_repo_missing full_name=%s", page.repo.full_name)
             continue
 
-        grants.extend(_parse_collaborator_grants(repo.full_name, repo_data))
+        grants.extend(_parse_collaborator_grants(page.repo.full_name, repo_data))
+        page_info = (repo_data.get("collaborators") or {}).get("pageInfo") or {}
+        if page_info.get("hasNextPage") and page_info.get("endCursor"):
+            next_pages.append(CollaboratorPage(page.repo, after=page_info["endCursor"]))
 
-    return grants
+    return grants, next_pages
 
 
 def parse_org_team_permissions_response(
@@ -219,15 +242,21 @@ def fetch_repo_permissions(
     org_login: str | None = None,
     batch_size: int = DEFAULT_REPO_BATCH_SIZE,
 ) -> list[RepoPermissionGrant]:
-    """Fetch collaborator and team permissions for repositories via GraphQL."""
+    """Fetch direct collaborator and team permissions for repositories via GraphQL."""
     grants: list[RepoPermissionGrant] = []
     target_repo_uris = {repo.full_name for repo in repos}
 
-    for start in range(0, len(repos), batch_size):
-        batch = repos[start : start + batch_size]
-        query = build_repo_collaborators_graphql(batch)
-        _headers, response = gh.requester.graphql_query(query, {})
-        grants.extend(parse_repo_collaborator_permissions_response(batch, response))
+    # DIRECT is defined for an organization's repositories; a user's repositories have no org or teams to leave out.
+    affiliation = "DIRECT" if org_login is not None else "ALL"
+    pages = [CollaboratorPage(repo) for repo in repos]
+    while pages:
+        batch, pages = pages[:batch_size], pages[batch_size:]
+        _headers, response = gh.requester.graphql_query(
+            build_repo_collaborators_graphql(batch, affiliation=affiliation), {}
+        )
+        batch_grants, next_pages = parse_repo_collaborator_permissions_response(batch, response)
+        grants.extend(batch_grants)
+        pages.extend(next_pages)
 
     if org_login is not None:
         query = build_org_team_permissions_graphql(org_login)
@@ -243,78 +272,46 @@ def fetch_repo_permissions(
     return grants
 
 
-async def ensure_team_external_ids(
-    gh: Github,
-    slugs: set[str],
-    *,
-    org_login: str,
-    connection: ConnectionRef,
-    known_external_ids: dict[str, str],
-) -> dict[str, str]:
-    external_ids = dict(known_external_ids)
-    missing_slugs = sorted(slug for slug in slugs if slug not in external_ids)
-    if not missing_slugs:
-        return external_ids
-
-    org = gh.get_organization(org_login)
-    rows: list[GroupRow] = []
-    for slug in missing_slugs:
-        try:
-            team = org.get_team_by_slug(slug)
-        except GithubException:
-            logger.warning("permissions_skip_unknown_team org=%s slug=%s", org_login, slug)
-            continue
-        external_ids[slug] = str(team.id)
-        rows.append(
-            GroupRow(
-                external_id=str(team.id),
-                name=team.slug,
-                description=team.description or team.name,
-                connection_app=connection["app"],
-                connection_external_id=connection["external_id"],
-            )
-        )
-
-    if rows:
-        await merge_groups(rows)
-
-    return external_ids
-
-
-async def ingest_permissions(
+def fetch_repo_access(
     gh: Github,
     repos: list[Repository],
     resources_by_uri: dict[str, str],
     *,
-    connection: ConnectionRef,
-    org_login: str | None = None,
-    groups_by_slug: dict[str, str] | None = None,
-    identity_external_ids: dict[str, str] | None = None,
-) -> None:
-    """Write HAS_PERMISSION edges for repository access."""
+    org_login: str | None,
+    identity_ids_by_login: dict[str, str],
+    team_ids_by_slug: dict[str, str],
+) -> ResourceAccess:
+    """Collaborator and team grants on every repository, and users or teams first seen in them."""
     grants = fetch_repo_permissions(gh, repos, org_login=org_login)
     logger.info("permissions_fetched grants=%s repos=%s", len(grants), len(repos))
 
     user_logins = {grant.subject_key for grant in grants if grant.subject_kind == "user"}
+    new_users = fetch_users(gh, user_logins, known_logins=set(identity_ids_by_login))
+    identity_ids = {**identity_ids_by_login, **{user.login: str(user.id) for user in new_users}}
+
+    team_ids = dict(team_ids_by_slug)
+    new_groups: list[GroupRow] = []
     team_slugs = {grant.subject_key for grant in grants if grant.subject_kind == "team"}
+    if org_login is not None:
+        org = gh.get_organization(org_login)
+        for slug in sorted(team_slugs - set(team_ids)):
+            try:
+                team = org.get_team_by_slug(slug)
+            except GithubException:
+                logger.warning("permissions_skip_unknown_team org=%s slug=%s", org_login, slug)
+                continue
+            team_ids[slug] = str(team.id)
+            new_groups.append(
+                GroupRow(
+                    external_id=str(team.id),
+                    name=team.slug,
+                    description=team.description or team.name,
+                    attach_label="add to team",
+                    extra={},
+                )
+            )
 
-    resolved_identities = await ensure_identities_for_logins(
-        gh,
-        user_logins,
-        connection=connection,
-        known_external_ids=identity_external_ids or {},
-    )
-    resolved_teams = dict(groups_by_slug or {})
-    if org_login is not None and team_slugs:
-        resolved_teams = await ensure_team_external_ids(
-            gh,
-            team_slugs,
-            org_login=org_login,
-            connection=connection,
-            known_external_ids=resolved_teams,
-        )
-
-    edge_rows: list[PermissionEdgeRow] = []
+    edge_rows: list[PermissionRow] = []
     for grant in grants:
         if grant.permission not in PERMISSION_TYPES_BY_APP["github"]:
             logger.warning("permissions_unknown_value permission=%s repo=%s", grant.permission, grant.repo_full_name)
@@ -324,7 +321,7 @@ async def ingest_permissions(
             continue
 
         if grant.subject_kind == "user":
-            subject_external_id = resolved_identities.get(grant.subject_key)
+            subject_external_id = identity_ids.get(grant.subject_key)
             if subject_external_id is None:
                 logger.warning("permissions_skip_unknown_user login=%s", grant.subject_key)
                 continue
@@ -332,22 +329,47 @@ async def ingest_permissions(
             if org_login is None:
                 logger.warning("permissions_skip_team_non_org team=%s", grant.subject_key)
                 continue
-            subject_external_id = resolved_teams.get(grant.subject_key)
+            subject_external_id = team_ids.get(grant.subject_key)
             if subject_external_id is None:
                 logger.warning("permissions_skip_unknown_team slug=%s", grant.subject_key)
                 continue
 
         edge_rows.append(
-            PermissionEdgeRow(
-                subject_kind=grant.subject_kind,
+            PermissionRow(
+                subject_kind="identity" if grant.subject_kind == "user" else "group",
                 subject_external_id=subject_external_id,
-                resource_external_id=resource_external_id,
+                target_kind="resource",
+                target_external_id=resource_external_id,
                 permission=grant.permission,
+                access_type=ACCESS_RECORD,
+                effect=PERMISSION_EFFECT_GRANT,
+                extra={},
             )
         )
 
-    await merge_resource_permissions(edge_rows)
-    logger.info("permissions_merged edges=%s", len(edge_rows))
+    return ResourceAccess(
+        grants=edge_rows,
+        # Not an org member or team member, so an outside collaborator.
+        identities=[identity_row_from_github(user, external=True) for user in new_users],
+        groups=new_groups,
+    )
+
+
+def _direct_permission(edge: dict[str, object]) -> str | None:
+    """The permission given on the repository itself, or None when all of it comes from the org or a team.
+
+    ``edge.permission`` is the highest of every source, so it is used only when GitHub lists no sources.
+    """
+    sources = edge.get("permissionSources")
+    if not isinstance(sources, list) or not sources:
+        permission = edge.get("permission")
+        return permission if isinstance(permission, str) else None
+    for source in sources:
+        if source["source"]["__typename"] == "Repository":
+            # source.permission has no triage or maintain, the role name does; a custom role keeps its base permission.
+            role = str(source.get("roleName") or "").upper()
+            return role if role in PERMISSION_TYPES_BY_APP["github"] else str(source["permission"])
+    return None
 
 
 def _parse_collaborator_grants(repo_full_name: str, repo_data: dict[str, object]) -> list[RepoPermissionGrant]:
@@ -363,7 +385,7 @@ def _parse_collaborator_grants(repo_full_name: str, repo_data: dict[str, object]
     for edge in edges:
         if not isinstance(edge, dict):
             continue
-        permission = edge.get("permission")
+        permission = _direct_permission(edge)
         node = edge.get("node")
         if not isinstance(permission, str) or not isinstance(node, dict):
             continue

@@ -44,6 +44,7 @@ async def call_model(
 
     system_message = runtime.context.system_prompt.format(
         user_context=build_user_context_block(state.user_contexts),
+        user_context_details=build_user_context_block(state.user_contexts, details=True),
         doc_corpus_context=state.doc_corpus_context.strip(),
         graph_schema=build_graph_schema_block(state.graph_schema),
         tenant_agent_context=build_tenant_agent_context_block(state.tenant_agent_context),

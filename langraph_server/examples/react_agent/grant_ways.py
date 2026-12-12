@@ -7,6 +7,13 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from common.permissions import (
+    ACCESS_ALL_RECORDS,
+    ACCESS_FIELD,
+    ACCESS_OBJECT,
+    ACCESS_RELATED_RECORDS,
+    RECORD_ACCESS_REQUIRES_SCOPE_ACCESS,
+)
 from examples.react_agent.graph_db import read_graph
 
 logger = logging.getLogger(__name__)
@@ -19,7 +26,7 @@ WITH rt, collect(r) AS resources
 WITH [rt] + resources AS targets
 UNWIND targets AS target
 MATCH (subject)-[hp:HAS_PERMISSION]->(target)
-WHERE (subject:Profile OR subject:Group)
+WHERE (subject:Profile OR subject:Group OR subject:AppConnection)
   AND coalesce(hp.effect, 'grant') <> 'mute'
   AND (size($permissions) = 0 OR hp.permission IN $permissions)
 OPTIONAL MATCH (assigned_group:Group)-[:ASSIGNED_PROFILE]->(subject)
@@ -34,11 +41,14 @@ RETURN
   target.name AS target_name,
   target.external_id AS target_external_id,
   hp.permission AS permission,
+  hp.access_type AS access_type,
   hp.extra AS extra,
-  CASE WHEN subject:Profile THEN 'profile' ELSE 'group' END AS subject_kind,
+  CASE WHEN subject:Profile THEN 'profile' WHEN subject:AppConnection THEN 'connection' ELSE 'group' END
+    AS subject_kind,
   subject.name AS subject_name,
   subject.external_id AS subject_external_id,
-  subject.extra AS subject_extra,
+  subject.attach_label AS subject_attach_label,
+  subject.activation_required AS activation_required,
   assigned_groups
 ORDER BY target_kind, target.name, permission, subject_kind, subject.name
 """
@@ -56,54 +66,39 @@ class GrantWay:
     subject_external_id: str
     via: str
     access_type: str = ""
-    """Level of the grant from the edge's extra: object, field, record, system ('' when the app has none)."""
+    """What the grant covers (common.permissions.AccessType)."""
 
 
 def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _extra_note(extra: Any) -> str:
-    payload = extra
-    if isinstance(extra, str) and extra.strip():
-        try:
-            payload = json.loads(extra)
-        except json.JSONDecodeError:
-            return extra.strip()
-    if not isinstance(payload, dict):
-        return ""
-    access_type = _text(payload.get("access_type"))
-    fields = payload.get("fields")
-    if access_type == "field" and isinstance(fields, list) and fields:
-        names = ", ".join(_text(field) for field in fields if _text(field))
-        return f"field ({names})" if names else "field"
-    return access_type
+def _access_note(access_type: str, extra: Any) -> str:
+    """The access type for prompts, with the field names for field access."""
+    if access_type != ACCESS_FIELD:
+        return access_type
+    try:
+        payload = json.loads(extra) if isinstance(extra, str) else extra
+    except json.JSONDecodeError:
+        payload = None
+    fields = payload.get("fields") if isinstance(payload, dict) else None
+    names = ", ".join(_text(field) for field in fields or [] if _text(field))
+    return f"{access_type} ({names})" if names else access_type
 
 
-def _access_type(extra: Any) -> str:
-    payload = extra
-    if isinstance(extra, str) and extra.strip():
-        try:
-            payload = json.loads(extra)
-        except json.JSONDecodeError:
-            return ""
-    return _text(payload.get("access_type")) if isinstance(payload, dict) else ""
+EVERYONE_ATTACH = "everyone in the app (except external users) has it:"
+"""A way held by the app connection: every non-external user of the app holds it."""
 
 
-def _group_attach(extra: Any) -> str:
-    """How a user gets into a group: role groups follow the user's role, so joining one means a role change."""
-    payload = extra
-    if isinstance(extra, str) and extra.strip():
-        try:
-            payload = json.loads(extra)
-        except json.JSONDecodeError:
-            return "add to group"
-    kind = _text(payload.get("kind")) if isinstance(payload, dict) else ""
-    if kind == "role":
-        return "change the user's role to"
-    if kind == "role_and_subordinates":
-        return "change the user's role to this role or one below it:"
-    return "add to group"
+def _attach(row: dict[str, Any]) -> str:
+    """How the requester would get the subject, from the node's attach_label (written by each app's ingestion)."""
+    if row.get("subject_kind") == "connection":
+        return EVERYONE_ATTACH
+    default = "assign profile" if row.get("subject_kind") == "profile" else "add to group"
+    attach = _text(row.get("subject_attach_label")) or default
+    if row.get("activation_required"):
+        attach += " (applies only in a session where it is activated)"
+    return attach
 
 
 def _map_list(value: Any) -> list[dict[str, Any]]:
@@ -129,14 +124,14 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
         target_name = _text(row.get("target_name"))
         target_external_id = _text(row.get("target_external_id"))
         permission = _text(row.get("permission"))
-        extra_note = _extra_note(row.get("extra"))
-        access_type = _access_type(row.get("extra"))
+        access_type = _text(row.get("access_type"))
+        extra_note = _access_note(access_type, row.get("extra"))
         subject_kind = _text(row.get("subject_kind"))
         subject_name = _text(row.get("subject_name"))
         subject_external_id = _text(row.get("subject_external_id"))
         if not target_kind or not permission or not subject_kind:
             continue
-        attach = "assign profile" if subject_kind == "profile" else _group_attach(row.get("subject_extra"))
+        attach = _attach(row)
         add(
             GrantWay(
                 target_kind=target_kind,
@@ -173,10 +168,6 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                 )
             )
     return ways
-
-
-RECORD_ACCESS_REQUIRES_SCOPE_ACCESS: frozenset[str] = frozenset({"salesforce"})
-"""Apps where access to one record needs access to its scope too (Salesforce: object permission + record share)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,13 +222,19 @@ def build_grant_requirements(
     """
 
     def ways_for(target_ids: list[str]) -> list[GrantWay]:
-        return [way for way in ways if way.target_external_id in target_ids]
+        # related_records: a record's level on its child records (AccountShare.ContactAccessLevel), not on the record
+        return [
+            way for way in ways if way.target_external_id in target_ids and way.access_type != ACCESS_RELATED_RECORDS
+        ]
+
+    # A way on the scope that covers every record of it (org-wide default) is record access, not object access.
+    all_records = [way for way in ways_for([scope_external_id]) if way.access_type == ACCESS_ALL_RECORDS]
 
     def scope_requirements() -> list[GrantRequirement]:
-        scope_ways = ways_for([scope_external_id])
-        whole = [way for way in scope_ways if way.access_type != "field"]
-        fields = [way for way in scope_ways if way.access_type == "field"]
-        level = next((way.access_type for way in whole if way.access_type), "object")
+        scope_ways = [way for way in ways_for([scope_external_id]) if way.access_type != ACCESS_ALL_RECORDS]
+        whole = [way for way in scope_ways if way.access_type != ACCESS_FIELD]
+        fields = [way for way in scope_ways if way.access_type == ACCESS_FIELD]
+        level = next((way.access_type for way in whole if way.access_type), ACCESS_OBJECT)
         requirements = [GrantRequirement("scope", scope_name, [scope_external_id], permission, level, whole)]
         if fields:
             requirements.append(
@@ -253,13 +250,19 @@ def build_grant_requirements(
         return [GrantRequirement("resource", name, targets, permission, "record", ways_for(targets))]
     requirements = scope_requirements()
     for rid, rname in resources:
-        requirements.append(GrantRequirement("resource", rname, [rid], permission, "record", ways_for([rid])))
+        requirements.append(
+            GrantRequirement("resource", rname, [rid], permission, "record", ways_for([rid]) + all_records)
+        )
     return requirements
 
 
 def held_subject_ids(user_contexts: list[Any]) -> set[str]:
-    """Profiles and groups the requester holds (groups include nested-group inheritance)."""
-    return {item.external_id for ctx in user_contexts for item in [*ctx.groups, *ctx.profiles]}
+    """Profiles, groups (with nested-group inheritance) and app connections whose org-wide grants reach the requester."""
+    return {
+        *(item.external_id for ctx in user_contexts for item in [*ctx.groups, *ctx.profiles]),
+        *(group_id for ctx in user_contexts for group_id in ctx.inherited_group_ids),
+        *(connection_id for ctx in user_contexts for connection_id in ctx.org_wide_connection_ids),
+    }
 
 
 def _requirement_label(req: dict[str, Any]) -> str:
@@ -271,7 +274,8 @@ def _requirement_label(req: dict[str, Any]) -> str:
 def _format_way(way: dict[str, Any], held: set[str]) -> str:
     perm = f"{way['permission']} ({way['extra_note']})" if way.get("extra_note") else way["permission"]
     via = f" [{way['via']}]" if way.get("via") else ""
-    already = " [REQUESTER ALREADY HOLDS THIS]" if way["subject_external_id"] in held else ""
+    holds = way["subject_external_id"] in held
+    already = " [REQUESTER ALREADY HOLDS THIS]" if holds else ""
     return f'    - {way["attach"]} "{way["subject_name"]}" ({way["subject_external_id"]}), {perm}{via}{already}'
 
 

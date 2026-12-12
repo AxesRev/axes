@@ -7,14 +7,8 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
-from integrations.identity_correlation import correlate_app_identities_by_email, correlation_row_from_email
+from integrations.core.graph_writer import AppIdentityRow
 from integrations.salesforce.client import query_all
-from integrations.salesforce.ingestion.shared import (
-    SALESFORCE_APP,
-    AppIdentityRow,
-    ConnectionRef,
-    merge_app_identities,
-)
 from integrations.salesforce.models import SalesforceAppIdentityExtra, SalesforceUserPermissionFlag
 from integrations.salesforce.share_objects import validate_field_name
 from integrations.salesforce.soql import build_active_users_soql, build_user_by_ids_soql
@@ -22,6 +16,7 @@ from integrations.salesforce.soql import build_active_users_soql, build_user_by_
 logger = logging.getLogger(__name__)
 
 _ROLE_SOQL = "SELECT Id, Name, DeveloperName FROM UserRole"
+_PERMISSION_SET_LICENSE_SOQL = "SELECT AssigneeId, PermissionSetLicense.MasterLabel FROM PermissionSetLicenseAssign"
 _USER_PERMISSION_PREFIX = "UserPermissions"
 
 
@@ -83,12 +78,18 @@ def user_permissions_from_record(
     return flags
 
 
+# Portal, community, partner and guest users: internal org-wide defaults do not apply to them.
+_EXTERNAL_USER_TYPES = frozenset(
+    {"PowerCustomerSuccess", "CustomerSuccess", "CspLitePortal", "Guest", "SelfService", "PowerPartner"}
+)
+
+
 def identity_row_from_user(
     user: dict[str, Any],
     *,
-    connection: ConnectionRef,
     role_name_by_id: dict[str, str],
     permission_fields: list[tuple[str, str]] | None = None,
+    permission_set_licenses: dict[str, list[str]] | None = None,
 ) -> AppIdentityRow:
     role_id = user.get("UserRoleId")
     role_id_str = str(role_id) if role_id else None
@@ -96,84 +97,67 @@ def identity_row_from_user(
         role_id=role_id_str,
         role_name=role_name_by_id.get(role_id_str) if role_id_str else None,
         user_permissions=user_permissions_from_record(user, permission_fields or []),
+        user_license=((user.get("Profile") or {}).get("UserLicense") or {}).get("Name"),
+        permission_set_licenses=(permission_set_licenses or {}).get(str(user["Id"]), []),
     )
     return AppIdentityRow(
-        app=SALESFORCE_APP,
         external_id=str(user["Id"]),
         name=str(user.get("Name") or user.get("Username") or user["Id"]),
+        external=str(user.get("UserType") or "") in _EXTERNAL_USER_TYPES,
+        email=email_from_user(user),
         extra=extra.model_dump(),
-        connection_app=connection["app"],
-        connection_external_id=connection["external_id"],
     )
 
 
-async def _correlate_users(users: list[dict[str, Any]]) -> None:
-    rows = [
-        row
-        for user in users
-        if (
-            row := correlation_row_from_email(
-                app=SALESFORCE_APP,
-                app_identity_external_id=str(user["Id"]),
-                email=email_from_user(user),
-                display_name=str(user.get("Name") or user.get("Username") or user["Id"]),
-            )
-        )
-        is not None
-    ]
-    await correlate_app_identities_by_email(rows)
+def fetch_permission_set_licenses(sf: Salesforce) -> dict[str, list[str]]:
+    """User Id -> labels of the permission set licenses assigned to them."""
+    licenses: dict[str, list[str]] = {}
+    for row in query_all(sf, _PERMISSION_SET_LICENSE_SOQL):
+        label = (row.get("PermissionSetLicense") or {}).get("MasterLabel")
+        if row.get("AssigneeId") and label:
+            licenses.setdefault(str(row["AssigneeId"]), []).append(str(label))
+    return {user_id: sorted(labels) for user_id, labels in licenses.items()}
 
 
-async def ingest_users(
+def _identity_rows(
     sf: Salesforce,
+    users: list[dict[str, Any]],
     *,
-    connection: ConnectionRef,
-) -> dict[str, str]:
-    permission_fields = load_user_permission_fields(sf)
-    users = query_all(sf, build_active_users_soql(name for name, _label in permission_fields))
-    roles = query_all(sf, _ROLE_SOQL)
-    role_name_by_id = _role_name_by_id(roles)
-    rows = [
+    permission_fields: list[tuple[str, str]],
+) -> list[AppIdentityRow]:
+    role_name_by_id = _role_name_by_id(query_all(sf, _ROLE_SOQL))
+    permission_set_licenses = fetch_permission_set_licenses(sf)
+    return [
         identity_row_from_user(
             user,
-            connection=connection,
             role_name_by_id=role_name_by_id,
             permission_fields=permission_fields,
+            permission_set_licenses=permission_set_licenses,
         )
         for user in users
     ]
-    await merge_app_identities(rows)
-    await _correlate_users(users)
-    identity_external_ids = {row["external_id"]: row["external_id"] for row in rows}
-    logger.info("merged_app_identities count=%s", len(rows))
-    return identity_external_ids
 
 
-async def ensure_identities_for_ids(
+def fetch_identity_rows(sf: Salesforce) -> list[AppIdentityRow]:
+    """Active users."""
+    permission_fields = load_user_permission_fields(sf)
+    users = query_all(sf, build_active_users_soql(name for name, _label in permission_fields))
+    return _identity_rows(sf, users, permission_fields=permission_fields)
+
+
+def fetch_identity_rows_for_ids(
     sf: Salesforce,
     *,
-    connection: ConnectionRef,
     user_ids: set[str],
     known_identity_ids: set[str],
-) -> None:
+) -> list[AppIdentityRow]:
+    """Users referenced by grants but not ingested yet (inactive users, say)."""
     missing = sorted(user_ids - known_identity_ids)
     if not missing:
-        return
+        return []
 
     permission_fields = load_user_permission_fields(sf)
     users = query_all(sf, build_user_by_ids_soql(missing, (name for name, _label in permission_fields)))
-    roles = query_all(sf, _ROLE_SOQL)
-    role_name_by_id = _role_name_by_id(roles)
-    rows = [
-        identity_row_from_user(
-            user,
-            connection=connection,
-            role_name_by_id=role_name_by_id,
-            permission_fields=permission_fields,
-        )
-        for user in users
-    ]
-    if rows:
-        await merge_app_identities(rows)
-        await _correlate_users(users)
-        logger.info("ensure_identities_for_ids added=%s", len(rows))
+    rows = _identity_rows(sf, users, permission_fields=permission_fields)
+    logger.info("identities_for_ids added=%s", len(rows))
+    return rows
