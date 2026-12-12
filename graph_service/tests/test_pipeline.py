@@ -10,8 +10,6 @@ from integrations.apps import INGESTION_BY_APP
 from integrations.core.graph_writer import (
     AppConnectionRow,
     AppIdentityRow,
-    ManagerOfRow,
-    PermissionRow,
     ResourceRow,
     ScopeRow,
     scope_external_id,
@@ -46,9 +44,6 @@ class FullIngestion(FakeIngestion):
     async def scopes(self, ctx: IngestionContext) -> list[ScopeRow]:
         return [ScopeRow(external_id=scope_external_id(ctx.connection, "Doc"), name="Doc", kind="object")]
 
-    async def reporting_lines(self, ctx: IngestionContext) -> list[ManagerOfRow]:
-        return [ManagerOfRow(manager_external_id="u2", report_external_id="u1")]
-
     async def org_wide_grants(self, ctx: IngestionContext) -> list[OrgWideGrant]:
         return [OrgWideGrant("scope", scope_external_id(ctx.connection, "Doc"), "read", extra={})]
 
@@ -61,9 +56,6 @@ class FullIngestion(FakeIngestion):
             scope_external_id=scope_external_id(ctx.connection, "Doc"),
         )
         return ResourceAccess(resources=[doc], owners=[Ownership("identity", "u1", "d1", extra={})])
-
-    def manager_visibility(self, grant: PermissionRow, *, resource_kind: str) -> dict[str, object] | None:
-        return {"via": grant["subject_external_id"], "kind": resource_kind}
 
 
 def _identity(external_id: str, *, email: str | None) -> AppIdentityRow:
@@ -97,15 +89,13 @@ def _grants(calls: list[Any]) -> list[tuple[str, ...]]:
 
 
 @pytest.mark.unit
-async def test_pipeline_derives_org_wide_owner_and_manager_grants(graph_calls: list[Any]) -> None:
+async def test_pipeline_derives_org_wide_and_owner_grants(graph_calls: list[Any]) -> None:
     await run_ingestion(FullIngestion(), tenant_id="t", tenant_name="T")
 
     assert _grants(graph_calls) == [
         ("connection", "org", "fake:org:Doc", "read", "all_records"),
         ("identity", "u1", "d1", "all", "record"),
-        ("identity", "u2", "d1", "all", "record"),
     ]
-    assert graph_calls[-1][1][-1]["extra"] == '{"via": "u1", "kind": "Doc"}'
     assert all(
         row["app"] == "fake" and row["connection_external_id"] == "org" for _q, rows in graph_calls for row in rows
     )

@@ -16,6 +16,7 @@ from typesafe_sdk import AsyncTypeSafeClient, Noul
 
 from common.graph_schema import SCOPE_KIND_OBJECT, SCOPE_KIND_SYSTEM_PERMISSION
 from common.permissions import PERMISSION_ENABLED, PERMISSION_TYPES_BY_APP
+from examples.react_agent.app_grant_ways import fetch_app_grant_ways
 from examples.react_agent.context import Context
 from examples.react_agent.grant_ways import build_grant_requirements, fetch_grant_ways
 from examples.react_agent.graph_db import read_graph
@@ -371,24 +372,33 @@ async def select_permission_type(state: State, runtime: Runtime[Context]) -> dic
 
 
 async def load_grant_ways(state: State, runtime: Runtime[Context]) -> dict[str, Any]:
-    """Load existing profile/group grant paths for the detected type or instance and permission."""
+    """Load the ways to get the detected access: existing grants, and what the app's own rules add."""
+    scope = _selected_scope(state)
+    app = scope.app if scope else ""
+    resource_external_ids = [obj.external_id for obj in state.requested_objects]
     ways = await fetch_grant_ways(
         tenant_id=runtime.context.tenant_id,
         scope_external_id=state.scope_external_id or "",
-        resource_external_ids=[obj.external_id for obj in state.requested_objects],
+        resource_external_ids=resource_external_ids,
         permissions=[state.permission_type] if state.permission_type else [],
+    )
+    ways += await fetch_app_grant_ways(
+        app,
+        tenant_id=runtime.context.tenant_id,
+        scope_external_id=state.scope_external_id or "",
+        resource_external_ids=resource_external_ids,
+        permission=state.permission_type or "",
     )
     logger.info(
         "load_grant_ways: type=%s requested_objects=%s permission_type=%s ways=%s",
         state.scope_external_id,
-        [obj.external_id for obj in state.requested_objects],
+        resource_external_ids,
         state.permission_type,
         len(ways),
     )
-    scope = _selected_scope(state)
     requirements = build_grant_requirements(
         ways,
-        app=scope.app if scope else "",
+        app=app,
         scope_external_id=state.scope_external_id or "",
         scope_name=state.scope or "",
         resources=[(obj.external_id, obj.name) for obj in state.requested_objects],

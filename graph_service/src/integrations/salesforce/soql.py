@@ -54,7 +54,8 @@ def build_user_by_ids_soql(ids: Iterable[str], permission_fields: Iterable[str] 
 
 def build_group_by_ids_soql(ids: Iterable[str]) -> str:
     id_clause = format_id_in_clause(ids)
-    return "SELECT Id, Name, DeveloperName, Type, RelatedId FROM Group WHERE Id IN (" + id_clause + ")"  # nosec B608
+    fields = "Id, Name, DeveloperName, Type, RelatedId, DoesIncludeBosses"
+    return "SELECT " + fields + " FROM Group WHERE Id IN (" + id_clause + ")"  # nosec B608
 
 
 def build_owned_records_soql(*, sobject: str, name_field: str) -> str:

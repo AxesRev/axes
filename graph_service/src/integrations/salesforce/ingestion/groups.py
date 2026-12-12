@@ -16,7 +16,7 @@ from integrations.salesforce.soql import build_group_by_ids_soql
 logger = logging.getLogger(__name__)
 
 _GROUP_SOQL = """
-SELECT Id, Name, DeveloperName, Type, RelatedId
+SELECT Id, Name, DeveloperName, Type, RelatedId, DoesIncludeBosses
 FROM Group
 WHERE Type IN ('Regular', 'Queue', 'Role', 'RoleAndSubordinatesInternal')
 """
@@ -58,7 +58,11 @@ def group_row_from_record(group: dict[str, Any]) -> GroupRow:
     kind = _group_kind(group_type)
     is_role_group = kind in {"role", "role_and_subordinates"}
     role_id = str(group["RelatedId"]) if is_role_group and group.get("RelatedId") else None
-    extra = SalesforceGroupExtra(kind=kind, role_id=role_id)  # type: ignore[arg-type]
+    extra = SalesforceGroupExtra(
+        kind=kind,  # type: ignore[arg-type]
+        role_id=role_id,
+        managers_inherit=bool(group.get("DoesIncludeBosses", True)),
+    )
     return GroupRow(
         external_id=str(group["Id"]),
         name=str(group.get("DeveloperName") or group.get("Name") or group["Id"]),

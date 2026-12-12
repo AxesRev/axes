@@ -1,4 +1,4 @@
-"""Salesforce role hierarchy ingestion → MANAGER_OF edges and role group membership.
+"""Salesforce role hierarchy ingestion → MANAGER_OF edges between roles and role group membership.
 
 Salesforce keeps no GroupMember rows for role groups: it derives them from User.UserRoleId and the role tree.
 The graph mirrors that tree instead of flattening it:
@@ -27,57 +27,21 @@ WHERE Type IN ('Role', 'RoleAndSubordinatesInternal')
 """
 
 
-def _ancestor_role_ids(role_id: str, parent_by_role: dict[str, str | None]) -> set[str]:
-    ancestors: set[str] = set()
-    current: str | None = parent_by_role.get(role_id)
-    while current:
-        ancestors.add(current)
-        current = parent_by_role.get(current)
-    return ancestors
-
-
-def build_manager_of_rows_from_role_tree(
-    users: list[dict[str, Any]],
-    roles: list[dict[str, Any]],
-) -> list[ManagerOfRow]:
-    """Build MANAGER_OF edges: users in strict ancestor roles manage users in descendant roles."""
-    parent_by_role: dict[str, str | None] = {
-        str(role["Id"]): str(role["ParentRoleId"]) if role.get("ParentRoleId") else None for role in roles
+def build_manager_of_rows(roles: list[dict[str, Any]], role_groups: list[dict[str, Any]]) -> list[ManagerOfRow]:
+    """Each role's Role group -> the Role groups of the roles right below it. Roles nobody is in keep their place, so
+    the chain never breaks."""
+    group_by_role = {
+        str(group["RelatedId"]): str(group["Id"])
+        for group in role_groups
+        if group.get("Type") == ROLE_GROUP_TYPE and group.get("RelatedId")
     }
-    users_by_role: dict[str, list[str]] = {}
-    for user in users:
-        role_id = user.get("UserRoleId")
-        if not role_id:
-            continue
-        users_by_role.setdefault(str(role_id), []).append(str(user["Id"]))
-
-    descendant_roles_by_ancestor: dict[str, set[str]] = {}
-    for role_id in users_by_role:
-        for ancestor_id in _ancestor_role_ids(role_id, parent_by_role):
-            descendant_roles_by_ancestor.setdefault(ancestor_id, set()).add(role_id)
-        descendant_roles_by_ancestor.setdefault(role_id, set()).add(role_id)
-
     rows: list[ManagerOfRow] = []
-    for ancestor_role_id, descendant_role_ids in descendant_roles_by_ancestor.items():
-        manager_ids = users_by_role.get(ancestor_role_id, [])
-        if not manager_ids:
-            continue
-        report_ids: list[str] = []
-        for descendant_role_id in descendant_role_ids:
-            if descendant_role_id == ancestor_role_id:
-                continue
-            report_ids.extend(users_by_role.get(descendant_role_id, []))
-        for manager_id in manager_ids:
-            for report_id in report_ids:
-                if manager_id == report_id:
-                    continue
-                rows.append(
-                    ManagerOfRow(
-                        manager_external_id=manager_id,
-                        report_external_id=report_id,
-                    )
-                )
-    return list({(row["manager_external_id"], row["report_external_id"]): row for row in rows}.values())
+    for role in roles:
+        manager_group = group_by_role.get(str(role.get("ParentRoleId") or ""))
+        report_group = group_by_role.get(str(role["Id"]))
+        if manager_group and report_group:
+            rows.append(ManagerOfRow(manager_group_external_id=manager_group, report_group_external_id=report_group))
+    return rows
 
 
 def build_role_group_member_rows(
@@ -139,8 +103,7 @@ def build_role_group_member_rows(
 
 
 def fetch_manager_of_rows(sf: Salesforce) -> list[ManagerOfRow]:
-    """Manager -> report pairs from the role tree (every user in a higher role manages those below)."""
-    return build_manager_of_rows_from_role_tree(query_all(sf, _USER_SOQL), query_all(sf, _ROLE_SOQL))
+    return build_manager_of_rows(query_all(sf, _ROLE_SOQL), query_all(sf, _ROLE_GROUP_SOQL))
 
 
 def fetch_role_group_member_rows(sf: Salesforce) -> list[MemberOfRow]:

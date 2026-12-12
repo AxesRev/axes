@@ -112,7 +112,13 @@ EDGE_TYPES: tuple[EdgeType, ...] = (
         ("expiration_date",),
     ),
     EdgeType("HAS_PROFILE", (("Identity", "AppIdentity"),), "Person to their app accounts"),
-    EdgeType("MANAGER_OF", (("AppIdentity", "AppIdentity"),), "Manager to direct report"),
+    EdgeType(
+        "MANAGER_OF",
+        (("Group", "Group"),),
+        "The people in the first group directly manage the people in the second (a Salesforce role and a role right "
+        "below it). Follow MANAGER_OF*1.. for every level. Salesforce managers also have the record access of the "
+        "people below them; no HAS_PERMISSION edge is stored for that",
+    ),
 )
 
 

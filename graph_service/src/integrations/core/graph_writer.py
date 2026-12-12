@@ -124,8 +124,10 @@ class AssignedProfileRow(TypedDict):
 
 
 class ManagerOfRow(TypedDict):
-    manager_external_id: str
-    report_external_id: str
+    """The people in one group directly manage the people in another (a role and a role right below it)."""
+
+    manager_group_external_id: str
+    report_group_external_id: str
 
 
 class InheritsAccessRow(TypedDict):
@@ -288,8 +290,8 @@ class GraphWriter:
     async def merge_manager_of(self, rows: list[ManagerOfRow]) -> None:
         query = f"""
         UNWIND $rows AS row
-        MATCH {_node("manager", "identity", "manager_external_id")}
-        MATCH {_node("report", "identity", "report_external_id")}
+        MATCH {_node("manager", "group", "manager_group_external_id")}
+        MATCH {_node("report", "group", "report_group_external_id")}
         MERGE (manager)-[:MANAGER_OF]->(report)
         """
         await self._write(query, rows)

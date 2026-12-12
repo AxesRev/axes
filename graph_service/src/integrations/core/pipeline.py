@@ -6,7 +6,7 @@ that has, say, org-wide access only implements ``org_wide_grants``.
 
 Order: tenant and connection → catalog (identities, groups, profiles, scopes, resources) → structure (memberships,
 profile assignments, reporting lines) → grants (profile grants, org-wide grants, inherited access, resource access
-with ownership and manager visibility).
+with ownership).
 """
 
 from __future__ import annotations
@@ -47,8 +47,6 @@ class IngestionContext:
     connection: ConnectionRef
     identity_ids: set[str] = field(default_factory=set)
     group_ids: set[str] = field(default_factory=set)
-    resource_kind_by_id: dict[str, str] = field(default_factory=dict)
-    managers_by_report: dict[str, set[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -134,7 +132,8 @@ class AppIngestion(ABC):
         return []
 
     async def reporting_lines(self, ctx: IngestionContext) -> list[ManagerOfRow]:
-        """Every manager above each report (not only the direct one)."""
+        """Which group's people directly manage which group's people. One edge per level: higher managers, and any
+        access managers inherit, are found by following the edges, never copied to each manager."""
         return []
 
     # Grants
@@ -151,11 +150,6 @@ class AppIngestion(ABC):
 
     async def resource_access(self, ctx: IngestionContext) -> ResourceAccess:
         return ResourceAccess()
-
-    def manager_visibility(self, grant: PermissionRow, *, resource_kind: str) -> dict[str, object] | None:
-        """Extra for the edge every manager of ``grant``'s identity gets on the same resource (same permission), or
-        None if managers get nothing from it. Called for identity grants on resources, owners included."""
-        return None
 
     async def finish(self, ctx: IngestionContext) -> None:
         """Work after the graph is written (caches, say)."""
@@ -188,25 +182,6 @@ def org_wide_grant(connection: ConnectionRef, grant: OrgWideGrant) -> Permission
     )
 
 
-def manager_grants(app: AppIngestion, grants: list[PermissionRow], ctx: IngestionContext) -> list[PermissionRow]:
-    """Managers get what the app's ``manager_visibility`` says on their reports' resources."""
-    derived: list[PermissionRow] = []
-    for grant in grants:
-        if grant["subject_kind"] != "identity" or grant["target_kind"] != "resource":
-            continue
-        managers = ctx.managers_by_report.get(grant["subject_external_id"])
-        if not managers:
-            continue
-        extra = app.manager_visibility(
-            grant, resource_kind=ctx.resource_kind_by_id.get(grant["target_external_id"], "")
-        )
-        if extra is None:
-            continue
-        for manager_id in sorted(managers):
-            derived.append(PermissionRow(**{**grant, "subject_external_id": manager_id, "extra": extra}))
-    return derived
-
-
 async def _add_identities(graph: GraphWriter, ctx: IngestionContext, rows: list[AppIdentityRow]) -> None:
     await graph.merge_identities(rows)
     ctx.identity_ids |= {row["external_id"] for row in rows}
@@ -215,11 +190,6 @@ async def _add_identities(graph: GraphWriter, ctx: IngestionContext, rows: list[
 async def _add_groups(graph: GraphWriter, ctx: IngestionContext, rows: list[GroupRow]) -> None:
     await graph.merge_groups(rows)
     ctx.group_ids |= {row["external_id"] for row in rows}
-
-
-async def _add_resources(graph: GraphWriter, ctx: IngestionContext, rows: list[ResourceRow]) -> None:
-    await graph.merge_resources(rows)
-    ctx.resource_kind_by_id |= {row["external_id"]: row["kind"] for row in rows}
 
 
 async def _write_catalog(app: AppIngestion, graph: GraphWriter, ctx: IngestionContext) -> None:
@@ -233,7 +203,7 @@ async def _write_catalog(app: AppIngestion, graph: GraphWriter, ctx: IngestionCo
     scopes = await app.scopes(ctx)
     await graph.merge_scopes(scopes)
     resources = await app.resources(ctx)
-    await _add_resources(graph, ctx, resources)
+    await graph.merge_resources(resources)
     logger.info(
         "catalog app=%s identities=%s groups=%s profiles=%s scopes=%s resources=%s",
         app.app,
@@ -253,8 +223,6 @@ async def _write_structure(app: AppIngestion, graph: GraphWriter, ctx: Ingestion
     await graph.merge_assigned_profiles(assignments)
     reporting_lines = await app.reporting_lines(ctx)
     await graph.merge_manager_of(reporting_lines)
-    for line in reporting_lines:
-        ctx.managers_by_report.setdefault(line["report_external_id"], set()).add(line["manager_external_id"])
     logger.info(
         "structure app=%s member_of=%s assigned_profile=%s manager_of=%s",
         app.app,
@@ -282,15 +250,14 @@ async def _write_scope_access(app: AppIngestion, graph: GraphWriter, ctx: Ingest
 
 
 async def _write_resource_access(app: AppIngestion, graph: GraphWriter, ctx: IngestionContext) -> None:
-    """Who can reach each resource: grants, owners and managers, after the nodes they name."""
+    """Who can reach each resource: grants and owners, after the nodes they name."""
     access = await app.resource_access(ctx)
     await _add_identities(graph, ctx, access.identities)
     await _add_groups(graph, ctx, access.groups)
-    await _add_resources(graph, ctx, access.resources)
+    await graph.merge_resources(access.resources)
     grants = access.grants + [ownership_grant(owner) for owner in access.owners]
-    managed = manager_grants(app, grants, ctx)
-    await graph.merge_permissions(grants + managed)
-    logger.info("resource_access app=%s grants=%s manager=%s", app.app, len(grants), len(managed))
+    await graph.merge_permissions(grants)
+    logger.info("resource_access app=%s grants=%s", app.app, len(grants))
 
 
 async def run_ingestion(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +17,7 @@ from integrations.salesforce.ingestion.app import SalesforceIngestion
 ANN, BOB = "005000000000001AAA", "005000000000002AAA"
 ROLE_TOP, ROLE_LOW = "00E000000000001AAA", "00E000000000002AAA"
 QUEUE, EVERYONE = "00G000000000001AAA", "00G000000000002AAA"
+TOP_GROUP, LOW_GROUP = "00G000000000003AAA", "00G000000000004AAA"
 PROFILE, PERMISSION_SET = "00e000000000001AAA", "0PS000000000001AAA"
 ACCOUNT, ACCOUNT_2 = "001000000000001AAA", "001000000000002AAA"
 
@@ -153,7 +155,11 @@ class FakeSalesforce:
                 {"Id": ROLE_TOP, "Name": "Top", "ParentRoleId": None},
                 {"Id": ROLE_LOW, "Name": "Low", "ParentRoleId": ROLE_TOP},
             ],
-            "Group": [{"Id": QUEUE, "Name": "Queue", "Type": "Queue"}],
+            "Group": [
+                {"Id": QUEUE, "Name": "Queue", "Type": "Queue", "DoesIncludeBosses": False},
+                {"Id": TOP_GROUP, "Name": "Top", "Type": "Role", "RelatedId": ROLE_TOP, "DoesIncludeBosses": True},
+                {"Id": LOW_GROUP, "Name": "Low", "Type": "Role", "RelatedId": ROLE_LOW, "DoesIncludeBosses": True},
+            ],
             "GroupMember": [{"Id": "x", "GroupId": QUEUE, "UserOrGroupId": BOB}],
             "Profile": [{"Id": PROFILE, "Name": "Standard"}],
             "PermissionSet": [{"Id": PERMISSION_SET, "Name": "Api", "PermissionsApiEnabled": True}],
@@ -210,10 +216,22 @@ async def test_salesforce_ingestion(graph_calls: list[Any], monkeypatch: pytest.
         ("connection", "00Daaa", account, "read", "all_records"),
         ("identity", BOB, ACCOUNT, "edit", "record"),
         ("identity", BOB, ACCOUNT, "read", "related_records"),
-        ("identity", ANN, ACCOUNT, "edit", "record"),  # manager above Bob in the role hierarchy
         ("connection", "00Daaa", ACCOUNT_2, "edit", "record"),  # shared with All Internal Users
         ("connection", "00Daaa", ACCOUNT_2, "read", "related_records"),
     }
-    assert _edges(graph_calls, "MANAGER_OF", "manager_external_id", "report_external_id") == {(ANN, BOB)}
-    assert _edges(graph_calls, "MEMBER_OF", "member_external_id", "container_external_id") == {(BOB, QUEUE)}
+    # Ann manages Bob through their roles; her access to his records is not copied to her.
+    lines = _edges(graph_calls, "MANAGER_OF", "manager_group_external_id", "report_group_external_id")
+    assert lines == {(TOP_GROUP, LOW_GROUP)}
+    assert _edges(graph_calls, "MEMBER_OF", "member_external_id", "container_external_id") == {
+        (BOB, QUEUE),
+        (ANN, TOP_GROUP),
+        (BOB, LOW_GROUP),
+    }
+    inherit = {
+        row["external_id"]: json.loads(row["extra"])["managers_inherit"]
+        for query, rows in graph_calls
+        if "MERGE (n:Group" in query
+        for row in rows
+    }
+    assert inherit == {QUEUE: False, TOP_GROUP: True, LOW_GROUP: True}
     assert _edges(graph_calls, "HAS_PROFILE", "external_id", "email") == {(ANN, "ann@acme.com"), (BOB, "bob@acme.com")}

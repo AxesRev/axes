@@ -38,8 +38,6 @@ class SalesforceRecordPermissionExtra(BaseModel):
     """Share table the row is in, e.g. AccountShare (None for ownership)."""
     related_object: str | None = None
     """For access_type ``related_records``: the child object, e.g. Contact for AccountShare.ContactAccessLevel."""
-    via_user_id: str | None = None
-    """For row_cause RoleHierarchy: the user below in the role hierarchy whose access this copies."""
 
 
 def build_field_permission_extra(*fields: str) -> dict[str, object]:
@@ -86,16 +84,6 @@ def build_record_permission_extra(
     ).model_dump()
 
 
-def build_hierarchy_permission_extra(*, record_id: str, access_level: str, via_user_id: str) -> dict[str, object]:
-    """Return serialized extra for access a manager gets from a user below them in the role hierarchy."""
-    return SalesforceRecordPermissionExtra(
-        record_id=record_id,
-        row_cause="RoleHierarchy",
-        access_level=access_level,
-        via_user_id=via_user_id,
-    ).model_dump()
-
-
 class SalesforceGroupExtra(BaseModel):
     """Optional shape stored on Group.extra for Salesforce-backed groups.
 
@@ -106,6 +94,8 @@ class SalesforceGroupExtra(BaseModel):
     kind: Literal["public_group", "queue", "role", "role_and_subordinates", "other"]
     role_id: str | None = None
     """UserRole Id (Group.RelatedId) for role and role_and_subordinates groups."""
+    managers_inherit: bool = True
+    """Managers of the members also get the records shared with the group (Grant Access Using Hierarchies)."""
 
 
 class SalesforceUserPermissionFlag(BaseModel):

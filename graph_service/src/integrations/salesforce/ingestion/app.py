@@ -10,7 +10,6 @@ import logging
 from functools import cached_property
 from typing import Any, Self
 
-from common.permissions import ACCESS_RECORD
 from simple_salesforce import Salesforce
 
 from integrations.core.graph_writer import (
@@ -44,7 +43,6 @@ from integrations.salesforce.ingestion.roles import fetch_manager_of_rows, fetch
 from integrations.salesforce.ingestion.setup_access import fetch_setup_access
 from integrations.salesforce.ingestion.system_permissions import fetch_system_permissions
 from integrations.salesforce.ingestion.users import fetch_identity_rows
-from integrations.salesforce.models import build_hierarchy_permission_extra
 from integrations.salesforce.settings import get_salesforce_settings
 
 logger = logging.getLogger(__name__)
@@ -111,7 +109,7 @@ class SalesforceIngestion(AppIngestion):
         return fetch_assignment_rows(self.sf)
 
     async def reporting_lines(self, ctx: IngestionContext) -> list[ManagerOfRow]:
-        """The role hierarchy: users in a role manage everyone in the roles below it."""
+        """The role hierarchy: the Role group of each role manages the Role groups of the roles right below it."""
         return fetch_manager_of_rows(self.sf)
 
     async def profile_grants(self, ctx: IngestionContext) -> list[PermissionRow]:
@@ -136,20 +134,6 @@ class SalesforceIngestion(AppIngestion):
             scopes_by_name=self.scopes_by_name,
             known_identity_ids=ctx.identity_ids,
             known_group_ids=ctx.group_ids,
-        )
-
-    def manager_visibility(self, grant: PermissionRow, *, resource_kind: str) -> dict[str, object] | None:
-        """Managers in the role hierarchy get a user's own record access (owned or shared to them).
-
-        Salesforce writes no Share rows for this. "Grant Access Using Hierarchies" is always on for standard objects
-        and a per-object setting the API does not expose for custom objects, so only standard objects count.
-        """
-        if grant["access_type"] != ACCESS_RECORD or resource_kind.endswith("__c"):
-            return None
-        return build_hierarchy_permission_extra(
-            record_id=grant["target_external_id"],
-            access_level=grant["permission"],
-            via_user_id=grant["subject_external_id"],
         )
 
     async def finish(self, ctx: IngestionContext) -> None:
