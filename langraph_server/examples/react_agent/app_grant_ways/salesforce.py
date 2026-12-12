@@ -6,28 +6,19 @@ import json
 import logging
 from typing import Any
 
-from common.permissions import ACCESS_RECORD, PERMISSION_ALL, PERMISSION_DELETE, PERMISSION_EDIT, PERMISSION_READ
+from common.permissions import ACCESS_RECORD, record_permissions_giving
 from examples.react_agent.grant_ways import GrantWay
 from examples.react_agent.graph_db import read_graph
 
 logger = logging.getLogger(__name__)
 
-# The record access levels that give each permission: a manager of the owner ("all") can read and edit too.
-_LEVELS_GIVING: dict[str, list[str]] = {
-    PERMISSION_READ: [PERMISSION_READ, PERMISSION_EDIT, PERMISSION_ALL],
-    PERMISSION_EDIT: [PERMISSION_EDIT, PERMISSION_ALL],
-    PERMISSION_DELETE: [PERMISSION_ALL],
-    PERMISSION_ALL: [PERMISSION_ALL],
-}
-
 _MAX_HOLDERS_SHOWN = 3
 
 # Who holds the record -> the roles of those people (a Role group holding it counts itself, even when it is empty) ->
-# every role above. Custom objects are left out: whether their managers inherit is a setting the API does not expose.
+# every role above.
 _VIA_MANAGER_QUERY = """
 MATCH (r:Resource)<-[hp:HAS_PERMISSION]-(holder)
 WHERE r.external_id IN $resource_external_ids
-  AND NOT r.kind ENDS WITH '__c'
   AND (holder:AppIdentity OR holder:Group)
   AND hp.access_type = $access_type
   AND hp.permission IN $levels
@@ -38,6 +29,7 @@ MATCH (role)<-[:MANAGER_OF*1..30]-(manager_role:Group)
 RETURN DISTINCT
   r.external_id AS resource_id,
   r.name AS resource_name,
+  r.kind ENDS WITH '__c' AS custom_object,
   permission,
   CASE WHEN holder:Group THEN holder.name ELSE 'a user below it' END AS holder_name,
   holder.extra AS holder_extra,
@@ -52,6 +44,12 @@ def _managers_inherit(holder_extra: Any) -> bool:
     """False for a public group or queue with Grant Access Using Hierarchies turned off."""
     extra = json.loads(holder_extra) if isinstance(holder_extra, str) and holder_extra else {}
     return extra.get("managers_inherit", True)
+
+
+# Managers inherit on every standard object. On a custom object an admin can turn it off, and the API does not expose it.
+_CUSTOM_OBJECT_CONDITION = (
+    " (only if Grant Access Using Hierarchies is on for this custom object, which is the default)"
+)
 
 
 def parse_via_manager_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
@@ -83,7 +81,9 @@ def parse_via_manager_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                 attach=row["attach_label"],
                 subject_name=row["role_name"],
                 subject_external_id=row["role_id"],
-                via=f"via manager: this role is above people who have the record, through {shown}",
+                via=f"via manager: this role is above people who have the record, through {shown}"
+                + (_CUSTOM_OBJECT_CONDITION if row["custom_object"] else ""),
+                conditional=bool(row["custom_object"]),
             )
         )
     return ways
@@ -93,13 +93,16 @@ async def fetch_via_manager_ways(
     *, tenant_id: str, scope_external_id: str, resource_external_ids: list[str], permission: str
 ) -> list[GrantWay]:
     """Roles above anyone who has the record: in Salesforce, managers get the record access of the people below them."""
-    levels = _LEVELS_GIVING.get(permission, [])
-    if not resource_external_ids or not levels:
+    if not resource_external_ids:
         return []
     rows = await read_graph(
         tenant_id,
         _VIA_MANAGER_QUERY,
-        {"resource_external_ids": resource_external_ids, "levels": levels, "access_type": ACCESS_RECORD},
+        {
+            "resource_external_ids": resource_external_ids,
+            "levels": list(record_permissions_giving("salesforce", permission)),
+            "access_type": ACCESS_RECORD,
+        },
     )
     ways = parse_via_manager_rows(rows)
     logger.info("fetch_via_manager_ways: resources=%s rows=%s ways=%s", resource_external_ids, len(rows), len(ways))

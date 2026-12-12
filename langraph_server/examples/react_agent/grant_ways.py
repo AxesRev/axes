@@ -12,7 +12,11 @@ from common.permissions import (
     ACCESS_FIELD,
     ACCESS_OBJECT,
     ACCESS_RELATED_RECORDS,
+    EVERY_RECORD_PERMISSIONS,
     RECORD_ACCESS_REQUIRES_SCOPE_ACCESS,
+    field_permission_for,
+    object_permission_for,
+    record_permissions_giving,
 )
 from examples.react_agent.graph_db import read_graph
 
@@ -36,6 +40,14 @@ WITH target, hp, subject,
          name: g.name,
          external_id: g.external_id
      }] AS assigned_groups
+OPTIONAL MATCH (nested:Group)-[:MEMBER_OF*1..5]->(subject)
+WHERE subject:Group
+WITH target, hp, subject, assigned_groups,
+     [g IN collect(DISTINCT nested) WHERE g IS NOT NULL | {
+         name: g.name,
+         external_id: g.external_id,
+         attach_label: g.attach_label
+     }] AS nested_groups
 RETURN
   CASE WHEN target:Scope THEN 'scope' ELSE 'resource' END AS target_kind,
   target.name AS target_name,
@@ -49,7 +61,8 @@ RETURN
   subject.external_id AS subject_external_id,
   subject.attach_label AS subject_attach_label,
   subject.activation_required AS activation_required,
-  assigned_groups
+  assigned_groups,
+  nested_groups
 ORDER BY target_kind, target.name, permission, subject_kind, subject.name
 """
 
@@ -69,8 +82,8 @@ class GrantWay:
     """What the grant covers (common.permissions.AccessType)."""
     fields: tuple[str, ...] = ()
     """The fields a field-level grant covers."""
-    activation_required: bool = False
-    """Held only in sessions where the user activates it."""
+    conditional: bool = False
+    """Holding it may not give the access: it applies only in activated sessions, or depends on an unknown setting."""
 
 
 def _text(value: Any) -> str:
@@ -130,7 +143,7 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
         access_type = _text(row.get("access_type"))
         fields = _granted_fields(access_type, row.get("extra"))
         extra_note = f"{access_type} ({', '.join(fields)})" if fields else access_type
-        activation_required = bool(row.get("activation_required"))
+        conditional = bool(row.get("activation_required"))
         subject_kind = _text(row.get("subject_kind"))
         subject_name = _text(row.get("subject_name"))
         subject_external_id = _text(row.get("subject_external_id"))
@@ -146,13 +159,28 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                 extra_note=extra_note,
                 access_type=access_type,
                 fields=fields,
-                activation_required=activation_required,
+                conditional=conditional,
                 attach=attach,
                 subject_name=subject_name,
                 subject_external_id=subject_external_id,
                 via="",
             )
         )
+        for group in _map_list(row.get("nested_groups")):
+            add(
+                GrantWay(
+                    target_kind=target_kind,
+                    target_name=target_name or target_external_id,
+                    target_external_id=target_external_id,
+                    permission=permission,
+                    extra_note=extra_note,
+                    access_type=access_type,
+                    attach=_text(group.get("attach_label")) or "add to group",
+                    subject_name=_text(group.get("name")),
+                    subject_external_id=_text(group.get("external_id")),
+                    via=f"a member of {subject_name}, which has it",
+                )
+            )
         if subject_kind != "profile":
             continue
         # A bundle that contains this profile (Salesforce permission set group) is not added from here: the
@@ -169,7 +197,7 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                     extra_note=extra_note,
                     access_type=access_type,
                     fields=fields,
-                    activation_required=activation_required,
+                    conditional=conditional,
                     attach="add to group",
                     subject_name=group_name,
                     subject_external_id=group_id,
@@ -207,7 +235,7 @@ class GrantRequirement:
                     "subject_external_id": way.subject_external_id,
                     "via": way.via,
                     "fields": list(way.fields),
-                    "activation_required": way.activation_required,
+                    "conditional": way.conditional,
                 }
                 for way in self.ways
             ],
@@ -230,7 +258,10 @@ def build_grant_requirements(
     AND edit on Account fields). A record request in an app where record access also needs scope access
     (RECORD_ACCESS_REQUIRES_SCOPE_ACCESS) adds one record-level requirement per record; elsewhere a way on the
     record or on its scope is enough, so they form one requirement.
+
+    A way that gives more than was asked counts too: a higher level on the record, or every record of the scope.
     """
+    record_permissions = record_permissions_giving(app, permission)
 
     def ways_for(target_ids: list[str]) -> list[GrantWay]:
         # related_records: a record's level on its child records (AccountShare.ContactAccessLevel), not on the record
@@ -238,13 +269,30 @@ def build_grant_requirements(
             way for way in ways if way.target_external_id in target_ids and way.access_type != ACCESS_RELATED_RECORDS
         ]
 
-    # A way on the scope that covers every record of it (org-wide default) is record access, not object access.
-    all_records = [way for way in ways_for([scope_external_id]) if way.access_type == ACCESS_ALL_RECORDS]
+    scope_ways = ways_for([scope_external_id])
+    # A way on the scope that covers every record of it (org-wide default, view all) is record access too.
+    all_records = [
+        way
+        for way in scope_ways
+        if way.permission in record_permissions
+        and (way.access_type == ACCESS_ALL_RECORDS or way.permission in EVERY_RECORD_PERMISSIONS)
+    ]
+
+    def record_ways(target_ids: list[str]) -> list[GrantWay]:
+        return [way for way in ways_for(target_ids) if way.permission in record_permissions] + all_records
 
     def scope_requirements() -> list[GrantRequirement]:
-        scope_ways = [way for way in ways_for([scope_external_id]) if way.access_type != ACCESS_ALL_RECORDS]
-        whole = [way for way in scope_ways if way.access_type != ACCESS_FIELD]
-        fields = [way for way in scope_ways if way.access_type == ACCESS_FIELD]
+        whole = [
+            way
+            for way in scope_ways
+            if way.access_type not in (ACCESS_ALL_RECORDS, ACCESS_FIELD)
+            and way.permission == object_permission_for(permission)
+        ]
+        fields = [
+            way
+            for way in scope_ways
+            if way.access_type == ACCESS_FIELD and way.permission == field_permission_for(permission)
+        ]
         level = next((way.access_type for way in whole if way.access_type), ACCESS_OBJECT)
         requirements = [GrantRequirement("scope", scope_name, [scope_external_id], permission, level, whole)]
         if fields:
@@ -253,17 +301,20 @@ def build_grant_requirements(
             )
         return requirements
 
+    if app not in RECORD_ACCESS_REQUIRES_SCOPE_ACCESS:
+        if not resources:
+            return [
+                GrantRequirement("scope", scope_name, [scope_external_id], permission, ACCESS_ALL_RECORDS, all_records)
+            ]
+        resource_ids = [rid for rid, _ in resources]
+        name = ", ".join(rname for _, rname in resources)
+        targets = [*resource_ids, scope_external_id]
+        return [GrantRequirement("resource", name, targets, permission, "record", record_ways(resource_ids))]
     if not resources:
         return scope_requirements()
-    if app not in RECORD_ACCESS_REQUIRES_SCOPE_ACCESS:
-        targets = [rid for rid, _ in resources] + [scope_external_id]
-        name = ", ".join(rname for _, rname in resources)
-        return [GrantRequirement("resource", name, targets, permission, "record", ways_for(targets))]
     requirements = scope_requirements()
     for rid, rname in resources:
-        requirements.append(
-            GrantRequirement("resource", rname, [rid], permission, "record", ways_for([rid]) + all_records)
-        )
+        requirements.append(GrantRequirement("resource", rname, [rid], permission, "record", record_ways([rid])))
     return requirements
 
 
@@ -276,9 +327,14 @@ def held_subject_ids(user_contexts: list[Any]) -> set[str]:
     }
 
 
+def _held_ways(req: dict[str, Any], held: set[str]) -> list[dict[str, Any]]:
+    """The ways that surely give the requester this part of the access."""
+    return [way for way in req.get("ways") or [] if way["subject_external_id"] in held and not way["conditional"]]
+
+
 def _is_met(req: dict[str, Any], held: set[str]) -> bool:
     ways = req.get("ways") or []
-    held_ways = [way for way in ways if way["subject_external_id"] in held and not way["activation_required"]]
+    held_ways = _held_ways(req, held)
     # Field ways differ in the fields they cover, and which field the request is about is not detected. So field access
     # counts only when the requester has every field that can be granted.
     grantable_fields = {field for way in ways for field in way["fields"]}
@@ -335,10 +391,13 @@ def format_grant_requirements(requirements: list[dict[str, Any]], held: set[str]
             "met, leave it as is. If any requirement has no acceptable way, the access as a whole cannot be granted."
         )
     lines.append("Pick the most fitting existing way over creating new grant edges.")
+    lines.append(
+        "Some ways give more than was requested: a higher permission, or every record of the type (view_all, "
+        "modify_all). Of the ways that fit, pick the one that gives the least extra access."
+    )
     for index, req in enumerate(requirements, start=1):
         ways = req.get("ways") or []
-        met = any(way["subject_external_id"] in held for way in ways)
-        status = " [ALREADY MET: the requester holds one of these ways]" if met else ""
+        status = " [ALREADY MET: the requester holds one of these ways]" if _held_ways(req, held) else ""
         prefix = f"Requirement {index} of {len(requirements)}: " if len(requirements) > 1 else "Requirement: "
         lines.append(f"{prefix}{_requirement_label(req)}{status}")
         if not ways:
@@ -348,12 +407,9 @@ def format_grant_requirements(requirements: list[dict[str, Any]], held: set[str]
 
 
 async def fetch_grant_ways(
-    *,
-    tenant_id: str,
-    scope_external_id: str,
-    resource_external_ids: list[str],
-    permissions: list[str] | None = None,
+    app: str, *, tenant_id: str, scope_external_id: str, resource_external_ids: list[str], permission: str
 ) -> list[GrantWay]:
+    """Every holder of a permission that gives the requested one, on the scope or the requested resources."""
     type_id = scope_external_id.strip()
     if not type_id:
         return []
@@ -364,7 +420,14 @@ async def fetch_grant_ways(
         {
             "scope_external_id": type_id,
             "resource_external_ids": resource_external_ids,
-            "permissions": [name for name in (permissions or []) if name.strip()],
+            "permissions": sorted(
+                {
+                    *record_permissions_giving(app, permission),
+                    object_permission_for(permission),
+                    field_permission_for(permission),
+                }
+                - {""}
+            ),
         },
     )
     ways = parse_grant_way_rows(rows)

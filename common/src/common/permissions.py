@@ -53,6 +53,56 @@ AccessType = Literal["object", "field", "system", "setup", "all_records", "recor
 RECORD_ACCESS_REQUIRES_SCOPE_ACCESS: frozenset[str] = frozenset({"salesforce"})
 """Apps where access to one record needs access to its scope too (Salesforce: object permission + record share)."""
 
+EVERY_RECORD_PERMISSIONS: frozenset[str] = frozenset({PERMISSION_VIEW_ALL, PERMISSION_MODIFY_ALL})
+"""Object permissions that reach every record of the scope, whatever the sharing of each record."""
+
+_GITHUB_PERMISSIONS_LOW_TO_HIGH = (
+    GITHUB_PERMISSION_READ,
+    GITHUB_PERMISSION_TRIAGE,
+    GITHUB_PERMISSION_WRITE,
+    GITHUB_PERMISSION_MAINTAIN,
+    GITHUB_PERMISSION_ADMIN,
+)
+
+# Permission wanted on a record → every permission that gives it. Edges hold only the level that was granted, so an
+# edit share is not also stored as a read share.
+_RECORD_PERMISSIONS_GIVING: dict[str, dict[str, tuple[str, ...]]] = {
+    "salesforce": {
+        PERMISSION_READ: (
+            PERMISSION_READ,
+            PERMISSION_EDIT,
+            PERMISSION_ALL,
+            PERMISSION_VIEW_ALL,
+            PERMISSION_MODIFY_ALL,
+        ),
+        PERMISSION_EDIT: (PERMISSION_EDIT, PERMISSION_ALL, PERMISSION_MODIFY_ALL),
+        PERMISSION_DELETE: (PERMISSION_ALL, PERMISSION_MODIFY_ALL),
+        PERMISSION_ALL: (PERMISSION_ALL, PERMISSION_MODIFY_ALL),
+        PERMISSION_VIEW_ALL: (PERMISSION_VIEW_ALL, PERMISSION_MODIFY_ALL),
+    },
+    "github": {
+        permission: _GITHUB_PERMISSIONS_LOW_TO_HIGH[level:]
+        for level, permission in enumerate(_GITHUB_PERMISSIONS_LOW_TO_HIGH)
+    },
+}
+
+
+def record_permissions_giving(app: str, permission: str) -> tuple[str, ...]:
+    """Every permission that gives ``permission`` on a record, itself included."""
+    return _RECORD_PERMISSIONS_GIVING.get(app, {}).get(permission, (permission,))
+
+
+def object_permission_for(permission: str) -> str:
+    """The object permission needed next to ``permission`` on a record. Objects have no full access level of their own:
+    it needs delete, which Salesforce only gives together with read and edit."""
+    return PERMISSION_DELETE if permission == PERMISSION_ALL else permission
+
+
+def field_permission_for(permission: str) -> str:
+    """The field permission needed next to ``permission`` on a record. Fields can only be read or edited."""
+    return PERMISSION_EDIT if permission == PERMISSION_ALL else permission
+
+
 # Permission value → short description for the Jev permission-type tournament.
 PERMISSION_TYPES_BY_APP: dict[str, dict[str, str]] = {
     "salesforce": {

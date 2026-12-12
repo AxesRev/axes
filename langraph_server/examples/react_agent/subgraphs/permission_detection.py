@@ -377,10 +377,11 @@ async def load_grant_ways(state: State, runtime: Runtime[Context]) -> dict[str, 
     app = scope.app if scope else ""
     resource_external_ids = [obj.external_id for obj in state.requested_objects]
     ways = await fetch_grant_ways(
+        app,
         tenant_id=runtime.context.tenant_id,
         scope_external_id=state.scope_external_id or "",
         resource_external_ids=resource_external_ids,
-        permissions=[state.permission_type] if state.permission_type else [],
+        permission=state.permission_type or "",
     )
     ways += await fetch_app_grant_ways(
         app,
