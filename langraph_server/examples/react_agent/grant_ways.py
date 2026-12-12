@@ -67,23 +67,26 @@ class GrantWay:
     via: str
     access_type: str = ""
     """What the grant covers (common.permissions.AccessType)."""
+    fields: tuple[str, ...] = ()
+    """The fields a field-level grant covers."""
+    activation_required: bool = False
+    """Held only in sessions where the user activates it."""
 
 
 def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _access_note(access_type: str, extra: Any) -> str:
-    """The access type for prompts, with the field names for field access."""
+def _granted_fields(access_type: str, extra: Any) -> tuple[str, ...]:
+    """The field names of a field-level grant."""
     if access_type != ACCESS_FIELD:
-        return access_type
+        return ()
     try:
         payload = json.loads(extra) if isinstance(extra, str) else extra
     except json.JSONDecodeError:
         payload = None
     fields = payload.get("fields") if isinstance(payload, dict) else None
-    names = ", ".join(_text(field) for field in fields or [] if _text(field))
-    return f"{access_type} ({names})" if names else access_type
+    return tuple(_text(field) for field in fields or [] if _text(field))
 
 
 EVERYONE_ATTACH = "everyone in the app (except external users) has it:"
@@ -125,7 +128,9 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
         target_external_id = _text(row.get("target_external_id"))
         permission = _text(row.get("permission"))
         access_type = _text(row.get("access_type"))
-        extra_note = _access_note(access_type, row.get("extra"))
+        fields = _granted_fields(access_type, row.get("extra"))
+        extra_note = f"{access_type} ({', '.join(fields)})" if fields else access_type
+        activation_required = bool(row.get("activation_required"))
         subject_kind = _text(row.get("subject_kind"))
         subject_name = _text(row.get("subject_name"))
         subject_external_id = _text(row.get("subject_external_id"))
@@ -140,6 +145,8 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                 permission=permission,
                 extra_note=extra_note,
                 access_type=access_type,
+                fields=fields,
+                activation_required=activation_required,
                 attach=attach,
                 subject_name=subject_name,
                 subject_external_id=subject_external_id,
@@ -161,6 +168,8 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                     permission=permission,
                     extra_note=extra_note,
                     access_type=access_type,
+                    fields=fields,
+                    activation_required=activation_required,
                     attach="add to group",
                     subject_name=group_name,
                     subject_external_id=group_id,
@@ -197,6 +206,8 @@ class GrantRequirement:
                     "subject_name": way.subject_name,
                     "subject_external_id": way.subject_external_id,
                     "via": way.via,
+                    "fields": list(way.fields),
+                    "activation_required": way.activation_required,
                 }
                 for way in self.ways
             ],
@@ -263,6 +274,24 @@ def held_subject_ids(user_contexts: list[Any]) -> set[str]:
         *(group_id for ctx in user_contexts for group_id in ctx.inherited_group_ids),
         *(connection_id for ctx in user_contexts for connection_id in ctx.org_wide_connection_ids),
     }
+
+
+def _is_met(req: dict[str, Any], held: set[str]) -> bool:
+    ways = req.get("ways") or []
+    held_ways = [way for way in ways if way["subject_external_id"] in held and not way["activation_required"]]
+    # Field ways differ in the fields they cover, and which field the request is about is not detected. So field access
+    # counts only when the requester has every field that can be granted.
+    grantable_fields = {field for way in ways for field in way["fields"]}
+    held_fields = {field for way in held_ways for field in way["fields"]}
+    return bool(held_ways) and held_fields >= grantable_fields
+
+
+def has_requested_access(requirements: list[dict[str, Any]], held: set[str]) -> bool:
+    """True when the requester already holds a way for every requirement, so there is nothing to grant.
+
+    Strict on purpose: a wrong True turns away someone without the access, a wrong False only runs the evaluation.
+    """
+    return bool(requirements) and all(_is_met(req, held) for req in requirements)
 
 
 def _requirement_label(req: dict[str, Any]) -> str:
