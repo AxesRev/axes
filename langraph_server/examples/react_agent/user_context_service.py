@@ -9,31 +9,44 @@ from examples.react_agent.user_context_models import UserContextData, build_user
 
 logger = logging.getLogger(__name__)
 
+# Each list is collected before the next one is matched. Matched one after another, the lists would multiply: every
+# group x inherited group x permission x profile would be its own row.
 _USER_CONTEXT_GRAPH_TAIL = """
 OPTIONAL MATCH (u)-[:MEMBER_OF]->(g:Group)
+WITH u, collect(DISTINCT {
+         external_id: g.external_id,
+         name: g.name,
+         description: g.description
+     }) AS groups
 OPTIONAL MATCH (u)-[:MEMBER_OF]->(child:Group)-[:MEMBER_OF*1..5]->(ag:Group)
+WITH u, groups, collect(DISTINCT {
+         external_id: ag.external_id,
+         name: ag.name,
+         description: ag.description,
+         via: child.name
+     }) AS inherited_groups
+OPTIONAL MATCH (u)-[:ASSIGNED_PROFILE]->(pr:Profile)
+WITH u, groups, inherited_groups, collect(DISTINCT {
+         external_id: pr.external_id,
+         name: pr.name,
+         description: pr.description,
+         extra: pr.extra
+     }) AS profiles
+OPTIONAL MATCH (u)-[:BELONGS_TO]->(conn:AppConnection)
+WHERE NOT coalesce(u.external, false)
+WITH u, groups, inherited_groups, profiles, collect(DISTINCT conn.external_id) AS org_wide_connection_ids
 OPTIONAL MATCH (u)-[p:HAS_PERMISSION]->(target)
 WHERE (target:Resource OR target:Scope OR target:Group)
   AND coalesce(p.access_type, '') <> 'related_records'
 OPTIONAL MATCH (target)-[:BELONGS_TO]->(owner:AppConnection)
-OPTIONAL MATCH (u)-[:ASSIGNED_PROFILE]->(pr:Profile)
-OPTIONAL MATCH (u)-[:BELONGS_TO]->(conn:AppConnection)
-WHERE NOT coalesce(u.external, false)
 RETURN u.app AS app,
        u.external_id AS user_id,
        u.name AS user_name,
        u.extra AS extra,
-       collect(DISTINCT {
-           external_id: g.external_id,
-           name: g.name,
-           description: g.description
-       }) AS groups,
-       collect(DISTINCT {
-           external_id: ag.external_id,
-           name: ag.name,
-           description: ag.description,
-           via: child.name
-       }) AS inherited_groups,
+       groups,
+       inherited_groups,
+       profiles,
+       org_wide_connection_ids,
        collect(DISTINCT {
            permission: p.permission,
            target_kind: CASE
@@ -46,14 +59,7 @@ RETURN u.app AS app,
            target_external_id: target.external_id,
            owner_name: CASE WHEN target:Resource OR target:Scope THEN owner.name ELSE null END,
            owner_external_id: CASE WHEN target:Resource OR target:Scope THEN owner.external_id ELSE null END
-       }) AS permissions,
-       collect(DISTINCT {
-           external_id: pr.external_id,
-           name: pr.name,
-           description: pr.description,
-           extra: pr.extra
-       }) AS profiles,
-       collect(DISTINCT conn.external_id) AS org_wide_connection_ids
+       }) AS permissions
 """
 
 _USER_CONTEXT_QUERY = (
