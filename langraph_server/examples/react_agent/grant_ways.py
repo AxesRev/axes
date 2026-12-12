@@ -260,6 +260,7 @@ def held_subject_ids(user_contexts: list[Any]) -> set[str]:
     """Profiles, groups (with nested-group inheritance) and app connections whose org-wide grants reach the requester."""
     return {
         *(item.external_id for ctx in user_contexts for item in [*ctx.groups, *ctx.profiles]),
+        *(group_id for ctx in user_contexts for group_id in ctx.inherited_group_ids),
         *(connection_id for ctx in user_contexts for connection_id in ctx.org_wide_connection_ids),
     }
 

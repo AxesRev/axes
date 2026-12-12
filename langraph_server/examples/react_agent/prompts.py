@@ -19,9 +19,8 @@ Use tools only to get additional information about that identity, or to look up 
 Documentation snippets semantically matched to the user's latest message:
 {doc_corpus_context}
 
-{graph_schema}User context below is the requester's identity, group membership, and existing permission bindings.
-Those bindings show who has what now — they are NOT the catalog of grantable permission levels for new requests.
-That data is reliable for present state, but it does not list every valid resource or permission level.
+{graph_schema}User context below is the requester's identity and the external ids of their direct groups and assigned profiles.
+That data is reliable for present state, but it does not list the access those groups and profiles give.
 When the answer depends on membership, resource names, or existing access, use tools to verify current facts about this identity.
 
 {user_context}"""
@@ -58,7 +57,7 @@ Do not phrase it as instructions to a human or another LLM. Do not disclose info
 only describe facts relevant to the requesting user's eligibility.
 
 Requesting user (given identity; present access is background, not the grant test):
-{user_context}
+{user_context_details}
 
 Documentation snippets semantically matched to the user's latest message:
 {doc_corpus_context}

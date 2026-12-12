@@ -7,11 +7,7 @@ from collections.abc import Sequence
 from examples.react_agent.user_context_models import UserContextData
 
 
-def build_user_context_block(user_contexts: Sequence[UserContextData] | UserContextData | None) -> str:
-    """Return the user-context block for system prompts, or empty string."""
-    if user_contexts is None:
-        return ""
-    if isinstance(user_contexts, UserContextData):
-        return user_contexts.format_for_prompt()
-    blocks = [context.format_for_prompt() for context in user_contexts]
-    return "\n".join(block for block in blocks if block.strip())
+def build_user_context_block(user_contexts: Sequence[UserContextData], *, details: bool = False) -> str:
+    """The user-context block for system prompts, or empty string. ``details`` adds group and profile names and
+    descriptions to their ids."""
+    return "\n".join(context.format_for_prompt(details=details) for context in user_contexts)
