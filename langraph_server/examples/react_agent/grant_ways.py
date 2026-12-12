@@ -7,6 +7,13 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from common.permissions import (
+    ACCESS_ALL_RECORDS,
+    ACCESS_FIELD,
+    ACCESS_OBJECT,
+    ACCESS_RELATED_RECORDS,
+    RECORD_ACCESS_REQUIRES_SCOPE_ACCESS,
+)
 from examples.react_agent.graph_db import read_graph
 
 logger = logging.getLogger(__name__)
@@ -34,6 +41,7 @@ RETURN
   target.name AS target_name,
   target.external_id AS target_external_id,
   hp.permission AS permission,
+  hp.access_type AS access_type,
   hp.extra AS extra,
   CASE WHEN subject:Profile THEN 'profile' WHEN subject:AppConnection THEN 'connection' ELSE 'group' END
     AS subject_kind,
@@ -58,38 +66,24 @@ class GrantWay:
     subject_external_id: str
     via: str
     access_type: str = ""
-    """Level of the grant from the edge's extra: object, field, record, system ('' when the app has none)."""
+    """What the grant covers (common.permissions.AccessType)."""
 
 
 def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _extra_note(extra: Any) -> str:
-    payload = extra
-    if isinstance(extra, str) and extra.strip():
-        try:
-            payload = json.loads(extra)
-        except json.JSONDecodeError:
-            return extra.strip()
-    if not isinstance(payload, dict):
-        return ""
-    access_type = _text(payload.get("access_type"))
-    fields = payload.get("fields")
-    if access_type == "field" and isinstance(fields, list) and fields:
-        names = ", ".join(_text(field) for field in fields if _text(field))
-        return f"field ({names})" if names else "field"
-    return access_type
-
-
-def _access_type(extra: Any) -> str:
-    payload = extra
-    if isinstance(extra, str) and extra.strip():
-        try:
-            payload = json.loads(extra)
-        except json.JSONDecodeError:
-            return ""
-    return _text(payload.get("access_type")) if isinstance(payload, dict) else ""
+def _access_note(access_type: str, extra: Any) -> str:
+    """The access type for prompts, with the field names for field access."""
+    if access_type != ACCESS_FIELD:
+        return access_type
+    try:
+        payload = json.loads(extra) if isinstance(extra, str) else extra
+    except json.JSONDecodeError:
+        payload = None
+    fields = payload.get("fields") if isinstance(payload, dict) else None
+    names = ", ".join(_text(field) for field in fields or [] if _text(field))
+    return f"{access_type} ({names})" if names else access_type
 
 
 EVERYONE_ATTACH = "everyone in the app (except external users) has it:"
@@ -130,8 +124,8 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
         target_name = _text(row.get("target_name"))
         target_external_id = _text(row.get("target_external_id"))
         permission = _text(row.get("permission"))
-        extra_note = _extra_note(row.get("extra"))
-        access_type = _access_type(row.get("extra"))
+        access_type = _text(row.get("access_type"))
+        extra_note = _access_note(access_type, row.get("extra"))
         subject_kind = _text(row.get("subject_kind"))
         subject_name = _text(row.get("subject_name"))
         subject_external_id = _text(row.get("subject_external_id"))
@@ -174,10 +168,6 @@ def parse_grant_way_rows(rows: list[dict[str, Any]]) -> list[GrantWay]:
                 )
             )
     return ways
-
-
-RECORD_ACCESS_REQUIRES_SCOPE_ACCESS: frozenset[str] = frozenset({"salesforce"})
-"""Apps where access to one record needs access to its scope too (Salesforce: object permission + record share)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,16 +223,18 @@ def build_grant_requirements(
 
     def ways_for(target_ids: list[str]) -> list[GrantWay]:
         # related_records: a record's level on its child records (AccountShare.ContactAccessLevel), not on the record
-        return [way for way in ways if way.target_external_id in target_ids and way.access_type != "related_records"]
+        return [
+            way for way in ways if way.target_external_id in target_ids and way.access_type != ACCESS_RELATED_RECORDS
+        ]
 
     # A way on the scope that covers every record of it (org-wide default) is record access, not object access.
-    all_records = [way for way in ways_for([scope_external_id]) if way.access_type == "all_records"]
+    all_records = [way for way in ways_for([scope_external_id]) if way.access_type == ACCESS_ALL_RECORDS]
 
     def scope_requirements() -> list[GrantRequirement]:
-        scope_ways = [way for way in ways_for([scope_external_id]) if way.access_type != "all_records"]
-        whole = [way for way in scope_ways if way.access_type != "field"]
-        fields = [way for way in scope_ways if way.access_type == "field"]
-        level = next((way.access_type for way in whole if way.access_type), "object")
+        scope_ways = [way for way in ways_for([scope_external_id]) if way.access_type != ACCESS_ALL_RECORDS]
+        whole = [way for way in scope_ways if way.access_type != ACCESS_FIELD]
+        fields = [way for way in scope_ways if way.access_type == ACCESS_FIELD]
+        level = next((way.access_type for way in whole if way.access_type), ACCESS_OBJECT)
         requirements = [GrantRequirement("scope", scope_name, [scope_external_id], permission, level, whole)]
         if fields:
             requirements.append(

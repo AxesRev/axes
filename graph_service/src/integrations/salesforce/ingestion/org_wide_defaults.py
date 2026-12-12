@@ -15,7 +15,6 @@ from simple_salesforce import Salesforce
 
 from integrations.core.pipeline import OrgWideGrant
 from integrations.salesforce.client import query_all
-from integrations.salesforce.models import build_org_wide_default_extra
 from integrations.salesforce.share_objects import validate_sobject_api_name
 
 logger = logging.getLogger(__name__)
@@ -67,7 +66,7 @@ def build_org_wide_default_grants(
                 target_kind="scope",
                 target_external_id=scope_id,
                 permission=permission,
-                extra=build_org_wide_default_extra(sharing_model),
+                extra={"sharing_model": sharing_model},
             )
         )
     return grants

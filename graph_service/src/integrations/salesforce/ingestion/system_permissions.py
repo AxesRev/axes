@@ -10,7 +10,7 @@ import logging
 from typing import Any
 
 from common.graph_schema import SCOPE_KIND_SYSTEM_PERMISSION
-from common.permissions import PERMISSION_ENABLED
+from common.permissions import ACCESS_SYSTEM, PERMISSION_ENABLED
 from simple_salesforce import Salesforce
 
 from integrations.core.graph_writer import (
@@ -96,6 +96,7 @@ def build_system_permission_edges(
                         target_kind="scope",
                         target_external_id=system_permission_scope_id(connection, api_name),
                         permission=PERMISSION_ENABLED,
+                        access_type=ACCESS_SYSTEM,
                         effect=effect,
                         extra=build_system_permission_extra(api_name),
                     )

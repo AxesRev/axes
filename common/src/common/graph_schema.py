@@ -84,12 +84,13 @@ EDGE_TYPES: tuple[EdgeType, ...] = (
             ("Group", "Resource"),
             ("AppIdentity", "Resource"),
         ),
-        "Access grant; permission is the level, effect is 'grant' or 'mute', extra is JSON text. "
-        "An AppConnection holds what every non-external identity in it has: AppConnection -> Scope with access_type "
-        "'all_records' is that "
-        "level on every record of the scope (Salesforce org-wide default); AppConnection -> Resource is a record "
-        "shared with the whole org",
-        ("permission", "effect", "extra"),
+        "Access grant; permission is the level, effect is 'grant' or 'mute', extra is JSON text. access_type is what it "
+        "covers: 'object' (the scope as a whole), 'field' (fields in extra), 'system', 'setup', 'all_records' (every "
+        "record of the scope), 'record' (the resource), 'related_records' (the resource's child records, not itself). "
+        "An AppConnection holds what every non-external identity in it has: AppConnection -> Scope is that level on "
+        "every record of the scope (Salesforce org-wide default, GitHub base permission); AppConnection -> Resource "
+        "is a record shared with the whole org",
+        ("permission", "access_type", "effect", "extra"),
     ),
     EdgeType(
         "MEMBER_OF",

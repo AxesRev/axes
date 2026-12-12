@@ -37,7 +37,7 @@ def build_base_permission_grants(base_permission: str | None, *, connection: Con
             target_kind="scope",
             target_external_id=scope_external_id(connection, GITHUB_SCOPE_REPOSITORY),
             permission=permission,
-            extra={"access_type": "all_records", "base_permission": base_permission},
+            extra={"base_permission": base_permission},
         )
     ]
 

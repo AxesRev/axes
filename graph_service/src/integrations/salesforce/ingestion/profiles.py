@@ -38,12 +38,11 @@ def _profile_row(
     name: str,
     description: str,
     kind: Literal["profile", "permission_set", "permission_set_group", "muting_permission_set"],
-    session_activation_required: bool = False,
+    activation_required: bool = False,
     license_name: str | None = None,
 ) -> ProfileRow:
     extra = SalesforceProfileExtra(
         kind=kind,
-        session_activation_required=session_activation_required,
         license=license_name,
     )
     return ProfileRow(
@@ -51,7 +50,7 @@ def _profile_row(
         name=name,
         description=description,
         attach_label=_ATTACH_LABEL_BY_KIND[kind],
-        activation_required=session_activation_required,
+        activation_required=activation_required,
         extra=extra.model_dump(),
     )
 
@@ -107,7 +106,7 @@ def fetch_profile_rows(sf: Salesforce) -> list[ProfileRow]:
                 name=str(permission_set.get("Name") or permission_set_id),
                 description=str(permission_set.get("Description") or ""),
                 kind=kind,
-                session_activation_required=bool(permission_set.get("HasActivationRequired")),
+                activation_required=bool(permission_set.get("HasActivationRequired")),
                 license_name=(permission_set.get("License") or {}).get("Name"),
             )
         )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from common.permissions import PERMISSION_EFFECT_GRANT
+from common.permissions import ACCESS_RECORD, ACCESS_RELATED_RECORDS, PERMISSION_EFFECT_GRANT
 from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceMalformedRequest
 
@@ -62,6 +62,7 @@ def related_permission_edges_from_share_access(access: NormalizedShareAccess) ->
             target_kind="resource",
             target_external_id=access.record_id,
             permission=level,
+            access_type=ACCESS_RELATED_RECORDS,
             effect=PERMISSION_EFFECT_GRANT,
             extra=build_record_permission_extra(
                 record_id=access.record_id,
@@ -83,6 +84,7 @@ def record_permission_edge_from_share_access(access: NormalizedShareAccess) -> P
         target_kind="resource",
         target_external_id=access.record_id,
         permission=access.access_level,
+        access_type=ACCESS_RECORD,
         effect=PERMISSION_EFFECT_GRANT,
         extra=build_record_permission_extra(
             record_id=access.record_id,

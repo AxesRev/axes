@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import Literal
 
-from common.permissions import PERMISSION_EFFECT_GRANT, PERMISSION_TYPES_BY_APP
+from common.permissions import ACCESS_RECORD, PERMISSION_EFFECT_GRANT, PERMISSION_TYPES_BY_APP
 from github import GithubException
 from github.MainClass import Github
 from github.Repository import Repository
@@ -307,6 +307,7 @@ def fetch_repo_access(
                 target_kind="resource",
                 target_external_id=resource_external_id,
                 permission=grant.permission,
+                access_type=ACCESS_RECORD,
                 effect=PERMISSION_EFFECT_GRANT,
                 extra={},
             )

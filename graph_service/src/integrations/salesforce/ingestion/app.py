@@ -10,6 +10,7 @@ import logging
 from functools import cached_property
 from typing import Any, Self
 
+from common.permissions import ACCESS_RECORD
 from simple_salesforce import Salesforce
 
 from integrations.core.graph_writer import (
@@ -143,7 +144,7 @@ class SalesforceIngestion(AppIngestion):
         Salesforce writes no Share rows for this. "Grant Access Using Hierarchies" is always on for standard objects
         and a per-object setting the API does not expose for custom objects, so only standard objects count.
         """
-        if grant["extra"].get("access_type") != "record" or resource_kind.endswith("__c"):
+        if grant["access_type"] != ACCESS_RECORD or resource_kind.endswith("__c"):
             return None
         return build_hierarchy_permission_extra(
             record_id=grant["target_external_id"],

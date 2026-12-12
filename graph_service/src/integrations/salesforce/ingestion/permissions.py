@@ -6,6 +6,8 @@ import logging
 from typing import Any
 
 from common.permissions import (
+    ACCESS_FIELD,
+    ACCESS_OBJECT,
     PERMISSION_CREATE,
     PERMISSION_DELETE,
     PERMISSION_EDIT,
@@ -19,7 +21,7 @@ from simple_salesforce import Salesforce
 
 from integrations.core.graph_writer import PermissionRow
 from integrations.salesforce.client import query_all, query_muting_permission_set_links
-from integrations.salesforce.models import build_field_permission_extra, build_object_permission_extra
+from integrations.salesforce.models import build_field_permission_extra
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +74,6 @@ def build_object_permission_edges(
 ) -> list[PermissionRow]:
     profile_id = str(record["ParentId"])
     effect = permission_effect(profile_id, muting_profile_ids)
-    extra = build_object_permission_extra()
     edges: list[PermissionRow] = []
     for field_name, permission_name in _OBJECT_FLAG_MAP:
         if record.get(field_name):
@@ -83,8 +84,9 @@ def build_object_permission_edges(
                     target_kind="scope",
                     target_external_id=scope_external_id,
                     permission=permission_name,
+                    access_type=ACCESS_OBJECT,
                     effect=effect,
-                    extra=extra,
+                    extra={},
                 )
             )
     return edges
@@ -123,6 +125,7 @@ def build_field_permission_edges(
                 target_kind="scope",
                 target_external_id=scope_id,
                 permission=permission_name,
+                access_type=ACCESS_FIELD,
                 effect=effect,
                 extra=build_field_permission_extra(*unique_fields),
             )

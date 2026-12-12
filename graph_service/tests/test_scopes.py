@@ -160,6 +160,5 @@ def test_github_base_permission_is_org_wide_on_repositories() -> None:
     assert grants[0].target_kind == "scope"
     assert grants[0].target_external_id == github_type_id(connection, "repository")
     assert grants[0].permission == "WRITE"
-    assert grants[0].extra["access_type"] == "all_records"
     assert build_base_permission_grants("none", connection=connection) == []
     assert build_base_permission_grants(None, connection=connection) == []

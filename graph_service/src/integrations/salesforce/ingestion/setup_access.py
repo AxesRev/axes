@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import quote
 
 from common.graph_schema import SCOPE_KIND_SETUP_ENTITY
-from common.permissions import PERMISSION_ENABLED
+from common.permissions import ACCESS_SETUP, PERMISSION_ENABLED
 from simple_salesforce import Salesforce
 from simple_salesforce.exceptions import SalesforceError
 
@@ -109,6 +109,7 @@ def build_setup_access(
                 target_kind="scope",
                 target_external_id=scope_id,
                 permission=PERMISSION_ENABLED,
+                access_type=ACCESS_SETUP,
                 effect=permission_effect(profile_id, muting_profile_ids),
                 extra=build_setup_permission_extra(entity_type=entity_type, entity_id=entity_id),
             )

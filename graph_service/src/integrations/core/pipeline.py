@@ -16,7 +16,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Self
 
-from common.permissions import PERMISSION_ALL, PERMISSION_EFFECT_GRANT
+from common.permissions import ACCESS_ALL_RECORDS, ACCESS_RECORD, PERMISSION_ALL, PERMISSION_EFFECT_GRANT
 
 from integrations.core.graph_writer import (
     AppConnectionRow,
@@ -53,7 +53,10 @@ class IngestionContext:
 
 @dataclass(frozen=True)
 class OrgWideGrant:
-    """Everyone in the app except external identities holds this: written as AppConnection -[HAS_PERMISSION]-> target."""
+    """Everyone in the app except external identities holds this: written as AppConnection -[HAS_PERMISSION]-> target.
+
+    On a scope it covers every record of the scope.
+    """
 
     target_kind: TargetKind
     target_external_id: str
@@ -166,6 +169,7 @@ def ownership_grant(owner: Ownership) -> PermissionRow:
         target_kind="resource",
         target_external_id=owner.resource_external_id,
         permission=PERMISSION_ALL,
+        access_type=ACCESS_RECORD,
         effect=PERMISSION_EFFECT_GRANT,
         extra=owner.extra,
     )
@@ -178,6 +182,7 @@ def org_wide_grant(connection: ConnectionRef, grant: OrgWideGrant) -> Permission
         target_kind=grant.target_kind,
         target_external_id=grant.target_external_id,
         permission=grant.permission,
+        access_type=ACCESS_ALL_RECORDS if grant.target_kind == "scope" else ACCESS_RECORD,
         effect=grant.effect,
         extra=grant.extra,
     )

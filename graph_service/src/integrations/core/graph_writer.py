@@ -13,6 +13,8 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, TypedDict
 
+from common.permissions import AccessType
+
 from integrations.graph_db import graph_query
 
 BATCH_SIZE = 500
@@ -93,7 +95,7 @@ class ProfileRow(TypedDict):
 
 
 class PermissionRow(TypedDict):
-    """subject -[HAS_PERMISSION]-> target. Keyed on permission and extra, so one subject can hold several
+    """subject -[HAS_PERMISSION]-> target. Keyed on permission, access type and extra, so one subject can hold several
     permissions (or several grants of one permission, such as two share rows) on one target."""
 
     subject_kind: SubjectKind
@@ -101,7 +103,9 @@ class PermissionRow(TypedDict):
     target_kind: TargetKind
     target_external_id: str
     permission: str
+    access_type: AccessType
     effect: str
+    """``grant``, or ``mute`` for a profile that takes the permission away."""
     extra: dict[str, object]
 
 
@@ -252,7 +256,9 @@ class GraphWriter:
             UNWIND $rows AS row
             MATCH {_node("subject", subject_kind, "subject_external_id")}
             MATCH {_node("target", target_kind, "target_external_id")}
-            MERGE (subject)-[hp:HAS_PERMISSION {{permission: row.permission, extra: row.extra}}]->(target)
+            MERGE (subject)-[hp:HAS_PERMISSION {{
+                permission: row.permission, access_type: row.access_type, extra: row.extra
+            }}]->(target)
             SET hp.effect = row.effect
             """
             await self._write(query, group)
