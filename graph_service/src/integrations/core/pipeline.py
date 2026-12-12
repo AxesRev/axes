@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from typing import Any, Self
 
 from common.permissions import PERMISSION_ALL, PERMISSION_EFFECT_GRANT
 
@@ -102,10 +103,22 @@ class ResourceAccess:
     groups: list[GroupRow] = field(default_factory=list)
 
 
+def config_str(config: dict[str, Any], key: str) -> str | None:
+    """A text value of an ``app_integrations`` config, or None when it is missing or blank."""
+    return str(config.get(key) or "").strip() or None
+
+
 class AppIngestion(ABC):
-    """One app connection's ingestion. Implement ``connection`` and the patterns the app has."""
+    """One app connection's ingestion. Implement ``from_config``, ``connection`` and the patterns the app has, then
+    list the class in ``integrations.apps``."""
 
     app: str
+    """The app's name: ``app_integrations.app_name`` and the ``app`` property of its nodes."""
+
+    @classmethod
+    @abstractmethod
+    def from_config(cls, config: dict[str, Any]) -> Self | None:
+        """Connect to the app with its ``app_integrations`` config, or None when the config is incomplete."""
 
     @abstractmethod
     async def connection(self, ctx: IngestionContext) -> AppConnectionRow:
@@ -217,8 +230,13 @@ async def _write_identities(ctx: IngestionContext, rows: list[AppIdentityRow]) -
     logger.info("identities written=%s linked_by_email=%s", len(rows), linked)
 
 
-async def run_ingestion(app: AppIngestion, *, tenant_id: str, tenant_name: str) -> IngestionContext:
-    """Run every pattern of ``app`` in order and write the graph."""
+async def run_ingestion(
+    app: AppIngestion, *, tenant_id: str, tenant_name: str, skip_resource_access: bool = False
+) -> IngestionContext:
+    """Run every pattern of ``app`` in order and write the graph.
+
+    ``skip_resource_access`` leaves out who can reach each resource, the slowest step, for a quick partial graph.
+    """
     ctx = IngestionContext(tenant_id=tenant_id, tenant_name=tenant_name)
 
     await merge_tenants([TenantRow(external_id=tenant_id, name=tenant_name)])
@@ -286,7 +304,7 @@ async def run_ingestion(app: AppIngestion, *, tenant_id: str, tenant_name: str) 
     inherited = await app.inherited_access(ctx)
     await merge_inherits_access(inherited)
 
-    access = await app.resource_access(ctx)
+    access = ResourceAccess() if skip_resource_access else await app.resource_access(ctx)
     await _write_identities(ctx, access.identities)
     await merge_groups(access.groups)
     ctx.group_ids |= {row["external_id"] for row in access.groups}

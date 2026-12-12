@@ -1,3 +1,1 @@
-from integrations.salesforce.ingestion.fetch_org import fetch_org
-
-__all__ = ["fetch_org"]
+"""Salesforce ingestion: ``app.py`` implements each access pattern."""

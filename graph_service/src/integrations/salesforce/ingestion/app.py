@@ -7,6 +7,7 @@ and maps it to rows.
 from __future__ import annotations
 
 import logging
+from typing import Any, Self
 
 from simple_salesforce import Salesforce
 
@@ -22,7 +23,7 @@ from integrations.core.graph_writer import (
     ProfileRow,
     ScopeRow,
 )
-from integrations.core.pipeline import AppIngestion, IngestionContext, OrgWideGrant, ResourceAccess, run_ingestion
+from integrations.core.pipeline import AppIngestion, IngestionContext, OrgWideGrant, ResourceAccess, config_str
 from integrations.salesforce.client import make_salesforce_client
 from integrations.salesforce.ingestion.assignments import fetch_assignment_rows
 from integrations.salesforce.ingestion.field_schema import cache_field_schema
@@ -51,16 +52,27 @@ logger = logging.getLogger(__name__)
 class SalesforceIngestion(AppIngestion):
     app = SALESFORCE_APP
 
-    def __init__(self, sf: Salesforce, *, skip_record_access: bool = False) -> None:
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> Self | None:
+        org_id = config_str(config, "org_id")
+        username = config_str(config, "integration_username") or config_str(config, "username")
+        if org_id is None or username is None:
+            return None
+        return cls(make_salesforce_client(username=username, settings=get_salesforce_settings()), org_id=org_id)
+
+    def __init__(self, sf: Salesforce, *, org_id: str) -> None:
         self.sf = sf
-        self.skip_record_access = skip_record_access
+        self.org_id = org_id
         self.scopes_by_name: dict[str, str] = {}
         self.sharing_models: dict[str, str] = {}
         self._setup_grants: list[PermissionRow] = []
         self._system_grants: list[PermissionRow] = []
 
     async def connection(self, ctx: IngestionContext) -> AppConnectionRow:
-        return fetch_connection_row(self.sf)
+        row = fetch_connection_row(self.sf)
+        if row["external_id"] != self.org_id:
+            logger.warning("salesforce_org_id_mismatch config=%s api=%s", self.org_id, row["external_id"])
+        return row
 
     async def identities(self, ctx: IngestionContext) -> list[AppIdentityRow]:
         return fetch_identity_rows(self.sf, connection=ctx.connection)
@@ -111,8 +123,6 @@ class SalesforceIngestion(AppIngestion):
 
     async def resource_access(self, ctx: IngestionContext) -> ResourceAccess:
         """Share rows (manual, sharing rules, teams, ...) and owners of every record."""
-        if self.skip_record_access:
-            return ResourceAccess()
         return fetch_record_access(
             self.sf,
             connection=ctx.connection,
@@ -137,34 +147,3 @@ class SalesforceIngestion(AppIngestion):
 
     async def finish(self, ctx: IngestionContext) -> None:
         await cache_field_schema(self.sf, tenant_id=ctx.tenant_id)
-
-
-async def fetch_org(
-    *,
-    tenant_id: str,
-    tenant_name: str,
-    org_id: str,
-    integration_username: str,
-    skip_record_access: bool = False,
-) -> None:
-    """Fetch one Salesforce org and write all graph data."""
-    sf: Salesforce = make_salesforce_client(username=integration_username, settings=get_salesforce_settings())
-    salesforce_org_id = str(sf.query("SELECT Id FROM Organization LIMIT 1")["records"][0]["Id"])
-    if org_id != salesforce_org_id:
-        logger.warning(
-            "salesforce_org_id_mismatch config=%s api=%s tenant_id=%s",
-            org_id,
-            salesforce_org_id,
-            tenant_id,
-        )
-    await run_ingestion(
-        SalesforceIngestion(sf, skip_record_access=skip_record_access),
-        tenant_id=tenant_id,
-        tenant_name=tenant_name,
-    )
-    logger.info(
-        "fetch_complete tenant_id=%s salesforce_org_id=%s username=%s",
-        tenant_id,
-        salesforce_org_id,
-        integration_username,
-    )

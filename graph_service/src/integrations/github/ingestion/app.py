@@ -6,7 +6,7 @@ installation and maps it to rows.
 
 from __future__ import annotations
 
-import logging
+from typing import Any, Self
 
 from github.Installation import Installation
 from github.MainClass import Github
@@ -22,7 +22,7 @@ from integrations.core.graph_writer import (
     ResourceRow,
     ScopeRow,
 )
-from integrations.core.pipeline import AppIngestion, IngestionContext, OrgWideGrant, ResourceAccess, run_ingestion
+from integrations.core.pipeline import AppIngestion, IngestionContext, OrgWideGrant, ResourceAccess, config_str
 from integrations.github.ingestion.base_permission import fetch_base_permission_grants
 from integrations.github.ingestion.org import connection_row_from_account
 from integrations.github.ingestion.permissions import fetch_repo_access
@@ -38,11 +38,20 @@ from integrations.github.ingestion.teams import (
 )
 from integrations.github.ingestion.users import fetch_account_members, fetch_users, identity_row_from_github
 
-logger = logging.getLogger(__name__)
-
 
 class GithubIngestion(AppIngestion):
     app = GITHUB_APP
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> Self | None:
+        installation_id = config_str(config, "installation_id")
+        if installation_id is None:
+            return None
+        integration = make_github_integration()
+        return cls(
+            integration.get_github_for_installation(int(installation_id)),
+            integration.get_app_installation(int(installation_id)),
+        )
 
     def __init__(self, gh: Github, installation: Installation) -> None:
         self.gh = gh
@@ -101,28 +110,3 @@ class GithubIngestion(AppIngestion):
             identity_ids_by_login=self.identity_ids_by_login,
             team_ids_by_slug={team.slug: str(team.team_id) for team in self.teams},
         )
-
-
-async def fetch_installation(
-    installation_id: int,
-    *,
-    tenant_id: str,
-    tenant_name: str,
-) -> None:
-    """Fetch one GitHub App installation and write all graph data.
-
-    Args:
-        installation_id: GitHub App installation ID from ``app_integrations.config``.
-        tenant_id: Postgres ``tenants.id`` — stored as the graph ``Tenant.external_id``.
-        tenant_name: Postgres ``tenants.name`` — stored as the graph ``Tenant.name``.
-    """
-    gi = make_github_integration()
-    installation: Installation = gi.get_app_installation(installation_id)
-    gh = gi.get_github_for_installation(installation_id)
-    await run_ingestion(GithubIngestion(gh, installation), tenant_id=tenant_id, tenant_name=tenant_name)
-    logger.info(
-        "fetch_complete installation_id=%s tenant_id=%s login=%s",
-        installation_id,
-        tenant_id,
-        installation.account.login,
-    )

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Self
 
 import pytest
 
+from integrations.apps import INGESTION_BY_APP
 from integrations.core import graph_writer
 from integrations.core.graph_writer import AppConnectionRow, AppIdentityRow
 from integrations.core.pipeline import AppIngestion, IngestionContext, run_ingestion
@@ -26,6 +27,10 @@ def graph_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[dict[st
 
 class FakeIngestion(AppIngestion):
     app = "fake"
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> Self | None:
+        return cls() if config else None
 
     async def connection(self, ctx: IngestionContext) -> AppConnectionRow:
         return AppConnectionRow(app="fake", external_id="org", name="fake", extra={})
@@ -56,3 +61,11 @@ async def test_people_are_linked_after_their_accounts_are_written(graph_calls: l
     linked = next(i for i, query in enumerate(queries) if "HAS_PROFILE" in query)
     assert written < linked
     assert [(row["external_id"], row["email"]) for row in graph_calls[linked][1]] == [("u1", "ann@example.com")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("app", sorted(INGESTION_BY_APP))
+def test_registered_apps_skip_an_incomplete_config(app: str) -> None:
+    ingestion = INGESTION_BY_APP[app]
+    assert ingestion.app == app
+    assert ingestion.from_config({}) is None

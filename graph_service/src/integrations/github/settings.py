@@ -31,40 +31,6 @@ class GithubAppSettings(BaseSettings):
         return self.GITHUB_APP_PRIVATE_KEY
 
 
-class RunnerSettings(BaseSettings):
-    """Settings required to run the fetcher as a standalone script."""
-
-    model_config = SettingsConfigDict(
-        env_file=ENV_FILE,
-        env_file_encoding="utf-8",
-        extra="ignore",
-    )
-
-    ARCADEDB_BOLT_URI: str = "bolt://localhost:7687"
-    ARCADEDB_HTTP_URL: str = "http://localhost:2480"
-    ARCADEDB_ROOT_PASSWORD: str
-    ARCADEDB_TENANT_KEY: str
-
-    POSTGRES_USER: str
-    POSTGRES_PASSWORD: str
-    POSTGRES_HOST: str
-    POSTGRES_PORT: int
-    POSTGRES_DB: str
-
-    @computed_field
-    @property
-    def postgres_url(self) -> str:
-        return (
-            f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
-            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
-        )
-
-
 @lru_cache
 def get_github_settings() -> GithubAppSettings:
     return GithubAppSettings()
-
-
-@lru_cache
-def get_runner_settings() -> RunnerSettings:
-    return RunnerSettings()

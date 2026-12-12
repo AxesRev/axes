@@ -10,7 +10,7 @@ from typing import Any
 
 import asyncpg
 
-from integrations.github.settings import get_runner_settings
+from integrations.core.settings import get_runner_settings
 
 logger = logging.getLogger(__name__)
 
@@ -42,14 +42,6 @@ def _parse_config(raw: object) -> dict[str, Any]:
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
-
-
-def _config_str(config: dict[str, Any], key: str) -> str | None:
-    value = config.get(key)
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
 
 
 def build_tenant_plans(rows: list[asyncpg.Record]) -> list[TenantFetchPlan]:
@@ -106,30 +98,3 @@ async def load_tenant_fetch_plans() -> list[TenantFetchPlan]:
     plans = build_tenant_plans(rows)
     logger.info("loaded_tenant_fetch_plans tenant_count=%s", len(plans))
     return plans
-
-
-def github_installation_id(integration: AppIntegrationPlan) -> int | None:
-    """Parse GitHub App ``installation_id`` from integration config."""
-    raw = _config_str(integration.config, "installation_id")
-    if raw is None:
-        return None
-    return int(raw)
-
-
-def salesforce_org_id(integration: AppIntegrationPlan) -> str | None:
-    return _config_str(integration.config, "org_id")
-
-
-def salesforce_integration_username(integration: AppIntegrationPlan) -> str | None:
-    return _config_str(integration.config, "integration_username") or _config_str(integration.config, "username")
-
-
-def salesforce_fetch_credentials(
-    integration: AppIntegrationPlan,
-) -> tuple[str, str] | None:
-    """Return (org_id, integration_username) when the integration is ready for ingest."""
-    org_id = salesforce_org_id(integration)
-    username = salesforce_integration_username(integration)
-    if org_id is None or username is None:
-        return None
-    return org_id, username

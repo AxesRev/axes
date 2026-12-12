@@ -18,7 +18,7 @@ import httpx
 from common.graph_schema import schema_sql
 from common.graph_tenancy import tenant_database, tenant_reader_password, tenant_reader_user
 
-from integrations.github.settings import get_runner_settings
+from integrations.core.settings import get_runner_settings
 from neo4j import AsyncDriver, AsyncGraphDatabase
 
 logger = logging.getLogger(__name__)
