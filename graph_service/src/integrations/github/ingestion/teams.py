@@ -81,7 +81,6 @@ def build_identity_member_of_rows(
     records: list[TeamRecord],
     *,
     identity_external_ids: dict[str, str],
-    member_app: str,
 ) -> list[MemberOfRow]:
     rows: list[MemberOfRow] = []
     for record in records:
