@@ -10,7 +10,6 @@ from simple_salesforce import Salesforce
 from integrations.core.graph_writer import AssignedProfileRow
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ids import graph_subject_from_user_or_group_id
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +36,6 @@ def build_assignment_rows(
             AssignedProfileRow(
                 subject_kind=subject.kind,
                 subject_external_id=subject.external_id,
-                subject_app=SALESFORCE_APP,
-                profile_app=SALESFORCE_APP,
                 profile_external_id=profile_id,
                 expiration_date=str(assignment["ExpirationDate"]) if assignment.get("ExpirationDate") else None,
             )
@@ -48,8 +45,6 @@ def build_assignment_rows(
             AssignedProfileRow(
                 subject_kind="identity",
                 subject_external_id=str(user["Id"]),
-                subject_app=SALESFORCE_APP,
-                profile_app=SALESFORCE_APP,
                 profile_external_id=str(user["ProfileId"]),
                 expiration_date=None,
             )

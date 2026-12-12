@@ -15,7 +15,6 @@ from simple_salesforce import Salesforce
 from integrations.core.graph_writer import ManagerOfRow, MemberOfRow
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ingestion.groups import ROLE_AND_SUBORDINATES_GROUP_TYPES, ROLE_GROUP_TYPE
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 
 logger = logging.getLogger(__name__)
 
@@ -74,22 +73,11 @@ def build_manager_of_rows_from_role_tree(
                     continue
                 rows.append(
                     ManagerOfRow(
-                        manager_app=SALESFORCE_APP,
                         manager_external_id=manager_id,
-                        report_app=SALESFORCE_APP,
                         report_external_id=report_id,
                     )
                 )
-    deduped: dict[tuple[str, str, str, str], ManagerOfRow] = {}
-    for row in rows:
-        key = (
-            row["manager_app"],
-            row["manager_external_id"],
-            row["report_app"],
-            row["report_external_id"],
-        )
-        deduped[key] = row
-    return list(deduped.values())
+    return list({(row["manager_external_id"], row["report_external_id"]): row for row in rows}.values())
 
 
 def build_role_group_member_rows(
@@ -118,9 +106,7 @@ def build_role_group_member_rows(
                 MemberOfRow(
                     member_kind="identity",
                     member_external_id=str(user["Id"]),
-                    member_app=SALESFORCE_APP,
                     container_kind="group",
-                    container_app=SALESFORCE_APP,
                     container_external_id=group_id,
                 )
             )
@@ -135,9 +121,7 @@ def build_role_group_member_rows(
                 MemberOfRow(
                     member_kind="group",
                     member_external_id=role_group_id,
-                    member_app=SALESFORCE_APP,
                     container_kind="group",
-                    container_app=SALESFORCE_APP,
                     container_external_id=subtree_group_id,
                 )
             )
@@ -147,9 +131,7 @@ def build_role_group_member_rows(
                 MemberOfRow(
                     member_kind="group",
                     member_external_id=subtree_group_id,
-                    member_app=SALESFORCE_APP,
                     container_kind="group",
-                    container_app=SALESFORCE_APP,
                     container_external_id=parent_subtree_group_id,
                 )
             )

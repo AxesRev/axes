@@ -51,7 +51,7 @@ def fetch_internal_sharing_models(sf: Salesforce, sobjects: list[str]) -> dict[s
     return models
 
 
-def build_org_wide_default_edges(
+def build_org_wide_default_grants(
     sharing_models: dict[str, str],
     *,
     scopes_by_name: dict[str, str],

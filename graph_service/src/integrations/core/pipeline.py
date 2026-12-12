@@ -1,7 +1,7 @@
 """App-agnostic ingestion pipeline: one method per access pattern, run in a fixed order.
 
 An integration subclasses ``AppIngestion`` and implements the patterns its app has; every method it leaves alone
-returns nothing. The pipeline writes all graph data, so an app never calls a ``merge_*`` function and a new app
+returns nothing. The pipeline writes all graph data, so an app only reads its API and returns rows, and a new app
 that has, say, org-wide access only implements ``org_wide_grants``.
 
 Order: tenant and connection → catalog (identities, groups, profiles, scopes, resources) → structure (memberships,
@@ -23,7 +23,7 @@ from integrations.core.graph_writer import (
     AppIdentityRow,
     AssignedProfileRow,
     ConnectionRef,
-    ConnectionTenantRow,
+    GraphWriter,
     GroupRow,
     InheritsAccessRow,
     ManagerOfRow,
@@ -34,21 +34,6 @@ from integrations.core.graph_writer import (
     ResourceRow,
     ScopeRow,
     TargetKind,
-    TenantRow,
-    merge_app_connections,
-    merge_app_identities,
-    merge_assigned_profile,
-    merge_connections_belong_to_tenants,
-    merge_groups,
-    merge_inherits_access,
-    merge_manager_of,
-    merge_member_of,
-    merge_people,
-    merge_permissions,
-    merge_profiles,
-    merge_resources,
-    merge_scopes,
-    merge_tenants,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,12 +44,9 @@ class IngestionContext:
     """What the pipeline has written so far, for the steps after it."""
 
     tenant_id: str
-    tenant_name: str
-    connection: ConnectionRef = field(default_factory=lambda: ConnectionRef(app="", external_id=""))
+    connection: ConnectionRef
     identity_ids: set[str] = field(default_factory=set)
     group_ids: set[str] = field(default_factory=set)
-    profile_ids: set[str] = field(default_factory=set)
-    scope_ids: set[str] = field(default_factory=set)
     resource_kind_by_id: dict[str, str] = field(default_factory=dict)
     managers_by_report: dict[str, set[str]] = field(default_factory=dict)
 
@@ -85,7 +67,6 @@ class Ownership:
     """The owner of a resource holds every permission on it: written as owner -[HAS_PERMISSION {all}]-> resource."""
 
     owner_kind: MemberKind
-    owner_app: str
     owner_external_id: str
     resource_external_id: str
     extra: dict[str, object]
@@ -121,7 +102,7 @@ class AppIngestion(ABC):
         """Connect to the app with its ``app_integrations`` config, or None when the config is incomplete."""
 
     @abstractmethod
-    async def connection(self, ctx: IngestionContext) -> AppConnectionRow:
+    async def connection(self) -> AppConnectionRow:
         """The app connection (org, installation); its ``extra`` holds connection-wide policy."""
 
     # Catalog
@@ -181,7 +162,6 @@ class AppIngestion(ABC):
 def ownership_grant(owner: Ownership) -> PermissionRow:
     return PermissionRow(
         subject_kind=owner.owner_kind,
-        subject_app=owner.owner_app,
         subject_external_id=owner.owner_external_id,
         target_kind="resource",
         target_external_id=owner.resource_external_id,
@@ -194,7 +174,6 @@ def ownership_grant(owner: Ownership) -> PermissionRow:
 def org_wide_grant(connection: ConnectionRef, grant: OrgWideGrant) -> PermissionRow:
     return PermissionRow(
         subject_kind="connection",
-        subject_app=connection["app"],
         subject_external_id=connection["external_id"],
         target_kind=grant.target_kind,
         target_external_id=grant.target_external_id,
@@ -223,54 +202,33 @@ def manager_grants(app: AppIngestion, grants: list[PermissionRow], ctx: Ingestio
     return derived
 
 
-async def _write_identities(ctx: IngestionContext, rows: list[AppIdentityRow]) -> None:
-    await merge_app_identities(rows)
-    linked = await merge_people(rows)
+async def _add_identities(graph: GraphWriter, ctx: IngestionContext, rows: list[AppIdentityRow]) -> None:
+    await graph.merge_identities(rows)
     ctx.identity_ids |= {row["external_id"] for row in rows}
-    logger.info("identities written=%s linked_by_email=%s", len(rows), linked)
 
 
-async def run_ingestion(
-    app: AppIngestion, *, tenant_id: str, tenant_name: str, skip_resource_access: bool = False
-) -> IngestionContext:
-    """Run every pattern of ``app`` in order and write the graph.
+async def _add_groups(graph: GraphWriter, ctx: IngestionContext, rows: list[GroupRow]) -> None:
+    await graph.merge_groups(rows)
+    ctx.group_ids |= {row["external_id"] for row in rows}
 
-    ``skip_resource_access`` leaves out who can reach each resource, the slowest step, for a quick partial graph.
-    """
-    ctx = IngestionContext(tenant_id=tenant_id, tenant_name=tenant_name)
 
-    await merge_tenants([TenantRow(external_id=tenant_id, name=tenant_name)])
-    connection_row = await app.connection(ctx)
-    await merge_app_connections([connection_row])
-    await merge_connections_belong_to_tenants(
-        [
-            ConnectionTenantRow(
-                app=connection_row["app"],
-                connection_external_id=connection_row["external_id"],
-                tenant_external_id=tenant_id,
-            )
-        ]
-    )
-    ctx.connection = ConnectionRef(app=connection_row["app"], external_id=connection_row["external_id"])
+async def _add_resources(graph: GraphWriter, ctx: IngestionContext, rows: list[ResourceRow]) -> None:
+    await graph.merge_resources(rows)
+    ctx.resource_kind_by_id |= {row["external_id"]: row["kind"] for row in rows}
 
+
+async def _write_catalog(app: AppIngestion, graph: GraphWriter, ctx: IngestionContext) -> None:
+    """Every node an edge can start or end at."""
     identities = await app.identities(ctx)
-    await _write_identities(ctx, identities)
-
+    await _add_identities(graph, ctx, identities)
     groups = await app.groups(ctx)
-    await merge_groups(groups)
-    ctx.group_ids |= {row["external_id"] for row in groups}
-
+    await _add_groups(graph, ctx, groups)
     profiles = await app.profiles(ctx)
-    await merge_profiles(profiles)
-    ctx.profile_ids |= {row["external_id"] for row in profiles}
-
+    await graph.merge_profiles(profiles)
     scopes = await app.scopes(ctx)
-    await merge_scopes(scopes)
-    ctx.scope_ids |= {row["external_id"] for row in scopes}
-
+    await graph.merge_scopes(scopes)
     resources = await app.resources(ctx)
-    await merge_resources(resources)
-    ctx.resource_kind_by_id |= {row["external_id"]: row["kind"] for row in resources}
+    await _add_resources(graph, ctx, resources)
     logger.info(
         "catalog app=%s identities=%s groups=%s profiles=%s scopes=%s resources=%s",
         app.app,
@@ -281,12 +239,15 @@ async def run_ingestion(
         len(resources),
     )
 
+
+async def _write_structure(app: AppIngestion, graph: GraphWriter, ctx: IngestionContext) -> None:
+    """How identities, groups and profiles relate to each other."""
     memberships = await app.memberships(ctx)
-    await merge_member_of(memberships)
+    await graph.merge_member_of(memberships)
     assignments = await app.profile_assignments(ctx)
-    await merge_assigned_profile(assignments)
+    await graph.merge_assigned_profiles(assignments)
     reporting_lines = await app.reporting_lines(ctx)
-    await merge_manager_of(reporting_lines)
+    await graph.merge_manager_of(reporting_lines)
     for line in reporting_lines:
         ctx.managers_by_report.setdefault(line["report_external_id"], set()).add(line["manager_external_id"])
     logger.info(
@@ -297,31 +258,53 @@ async def run_ingestion(
         len(reporting_lines),
     )
 
-    profile_grants = await app.profile_grants(ctx)
-    await merge_permissions(profile_grants)
-    org_wide = [org_wide_grant(ctx.connection, grant) for grant in await app.org_wide_grants(ctx)]
-    await merge_permissions(org_wide)
-    inherited = await app.inherited_access(ctx)
-    await merge_inherits_access(inherited)
 
-    access = ResourceAccess() if skip_resource_access else await app.resource_access(ctx)
-    await _write_identities(ctx, access.identities)
-    await merge_groups(access.groups)
-    ctx.group_ids |= {row["external_id"] for row in access.groups}
-    await merge_resources(access.resources)
-    ctx.resource_kind_by_id |= {row["external_id"]: row["kind"] for row in access.resources}
-    grants = access.grants + [ownership_grant(owner) for owner in access.owners]
-    managed = manager_grants(app, grants, ctx)
-    await merge_permissions(grants + managed)
+async def _write_scope_access(app: AppIngestion, graph: GraphWriter, ctx: IngestionContext) -> None:
+    """What profiles and the whole org hold, and which scopes inherit access."""
+    profile_grants = await app.profile_grants(ctx)
+    await graph.merge_permissions(profile_grants)
+    org_wide = [org_wide_grant(ctx.connection, grant) for grant in await app.org_wide_grants(ctx)]
+    await graph.merge_permissions(org_wide)
+    inherited = await app.inherited_access(ctx)
+    await graph.merge_inherits_access(inherited)
     logger.info(
-        "grants app=%s profile=%s org_wide=%s inherits_access=%s resource=%s manager=%s",
+        "scope_access app=%s profile=%s org_wide=%s inherits_access=%s",
         app.app,
         len(profile_grants),
         len(org_wide),
         len(inherited),
-        len(grants),
-        len(managed),
     )
 
+
+async def _write_resource_access(app: AppIngestion, graph: GraphWriter, ctx: IngestionContext) -> None:
+    """Who can reach each resource: grants, owners and managers, after the nodes they name."""
+    access = await app.resource_access(ctx)
+    await _add_identities(graph, ctx, access.identities)
+    await _add_groups(graph, ctx, access.groups)
+    await _add_resources(graph, ctx, access.resources)
+    grants = access.grants + [ownership_grant(owner) for owner in access.owners]
+    managed = manager_grants(app, grants, ctx)
+    await graph.merge_permissions(grants + managed)
+    logger.info("resource_access app=%s grants=%s manager=%s", app.app, len(grants), len(managed))
+
+
+async def run_ingestion(
+    app: AppIngestion, *, tenant_id: str, tenant_name: str, skip_resource_access: bool = False
+) -> IngestionContext:
+    """Run every pattern of ``app`` in order and write the graph.
+
+    ``skip_resource_access`` leaves out who can reach each resource, the slowest step, for a quick partial graph.
+    """
+    connection_row = await app.connection()
+    ctx = IngestionContext(
+        tenant_id=tenant_id, connection=ConnectionRef(app=app.app, external_id=connection_row["external_id"])
+    )
+    graph = GraphWriter(ctx.connection)
+    await graph.merge_connection(connection_row, tenant_id=tenant_id, tenant_name=tenant_name)
+    await _write_catalog(app, graph, ctx)
+    await _write_structure(app, graph, ctx)
+    await _write_scope_access(app, graph, ctx)
+    if not skip_resource_access:
+        await _write_resource_access(app, graph, ctx)
     await app.finish(ctx)
     return ctx

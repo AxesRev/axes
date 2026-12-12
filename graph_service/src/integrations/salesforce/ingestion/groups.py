@@ -7,10 +7,9 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import ConnectionRef, GroupRow, MemberOfRow
+from integrations.core.graph_writer import GroupRow, MemberOfRow
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ids import graph_subject_from_user_or_group_id
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceGroupExtra
 from integrations.salesforce.soql import build_group_by_ids_soql
 
@@ -54,7 +53,7 @@ _ATTACH_LABEL_BY_KIND = {
 }
 
 
-def group_row_from_record(group: dict[str, Any], *, connection: ConnectionRef) -> GroupRow:
+def group_row_from_record(group: dict[str, Any]) -> GroupRow:
     group_type = str(group.get("Type") or "Regular")
     kind = _group_kind(group_type)
     is_role_group = kind in {"role", "role_and_subordinates"}
@@ -66,8 +65,6 @@ def group_row_from_record(group: dict[str, Any], *, connection: ConnectionRef) -
         description=str(group.get("Name") or ""),
         attach_label=_ATTACH_LABEL_BY_KIND.get(kind, "add to group"),
         extra=extra.model_dump(),
-        connection_app=connection["app"],
-        connection_external_id=connection["external_id"],
     )
 
 
@@ -92,9 +89,7 @@ def build_group_member_rows(
             MemberOfRow(
                 member_kind=subject.kind,
                 member_external_id=subject.external_id,
-                member_app=SALESFORCE_APP,
                 container_kind="group",
-                container_app=SALESFORCE_APP,
                 container_external_id=group_id,
             )
         )
@@ -106,8 +101,8 @@ def fetch_organization_group_ids(sf: Salesforce) -> set[str]:
     return {str(row["Id"]) for row in query_all(sf, _ORGANIZATION_GROUP_SOQL)}
 
 
-def fetch_group_rows(sf: Salesforce, *, connection: ConnectionRef) -> list[GroupRow]:
-    return [group_row_from_record(group, connection=connection) for group in query_all(sf, _GROUP_SOQL)]
+def fetch_group_rows(sf: Salesforce) -> list[GroupRow]:
+    return [group_row_from_record(group) for group in query_all(sf, _GROUP_SOQL)]
 
 
 def fetch_group_member_rows(
@@ -124,7 +119,6 @@ def fetch_group_member_rows(
 def fetch_group_rows_for_ids(
     sf: Salesforce,
     *,
-    connection: ConnectionRef,
     group_ids: set[str],
     known_group_ids: set[str],
 ) -> list[GroupRow]:
@@ -134,4 +128,4 @@ def fetch_group_rows_for_ids(
         return []
     groups = query_all(sf, build_group_by_ids_soql(missing))
     logger.info("groups_for_ids added=%s", len(groups))
-    return [group_row_from_record(group, connection=connection) for group in groups]
+    return [group_row_from_record(group) for group in groups]

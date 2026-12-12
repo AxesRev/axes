@@ -8,7 +8,6 @@ from github.NamedUser import NamedUser
 from github.Organization import Organization
 
 from integrations.core.graph_writer import AppConnectionRow
-from integrations.github.ingestion.shared import GITHUB_APP
 from integrations.github.models import GithubConnectionExtra
 
 logger = logging.getLogger(__name__)
@@ -24,8 +23,6 @@ def connection_row_from_account(account: Organization | NamedUser) -> AppConnect
         avatar_url=account.avatar_url,
     )
     return AppConnectionRow(
-        app=GITHUB_APP,
         external_id=str(account.id),
-        name=GITHUB_APP,
         extra=extra.model_dump(),
     )

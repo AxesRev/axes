@@ -17,7 +17,6 @@ from integrations.salesforce.ingestion.ownership import (
     resource_row_from_owned_record,
 )
 from integrations.salesforce.ingestion.resources import resource_row_from_record
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.ingestion.users import fetch_identity_rows_for_ids
 from integrations.salesforce.models import build_record_permission_extra
 from integrations.salesforce.settings import get_salesforce_settings
@@ -60,7 +59,6 @@ def related_permission_edges_from_share_access(access: NormalizedShareAccess) ->
         PermissionRow(
             subject_kind=access.subject.kind,
             subject_external_id=access.subject.external_id,
-            subject_app=SALESFORCE_APP,
             target_kind="resource",
             target_external_id=access.record_id,
             permission=level,
@@ -82,7 +80,6 @@ def record_permission_edge_from_share_access(access: NormalizedShareAccess) -> P
     return PermissionRow(
         subject_kind=access.subject.kind,
         subject_external_id=access.subject.external_id,
-        subject_app=SALESFORCE_APP,
         target_kind="resource",
         target_external_id=access.record_id,
         permission=access.access_level,
@@ -236,13 +233,11 @@ def fetch_record_access(
 
     identities = fetch_identity_rows_for_ids(
         sf,
-        connection=connection,
         user_ids=referenced_user_ids,
         known_identity_ids=known_identity_ids,
     )
     groups = fetch_group_rows_for_ids(
         sf,
-        connection=connection,
         group_ids=referenced_group_ids,
         known_group_ids=known_group_ids,
     )

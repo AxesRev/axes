@@ -148,7 +148,7 @@ def test_github_repo_instances_point_at_catalog_type() -> None:
     assert type_rows
     assert resource["scope_external_id"] in {row["external_id"] for row in type_rows}
     assert resource["scope_external_id"] == github_type_id(connection, resource["kind"])
-    assert all(row["connection_external_id"] == "42" for row in type_rows)
+    assert all(row["external_id"].startswith("github:42:") for row in type_rows)
 
 
 @pytest.mark.unit

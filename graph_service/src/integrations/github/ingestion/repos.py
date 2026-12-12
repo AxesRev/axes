@@ -19,6 +19,4 @@ def resource_row_from_github(repo: Repository, *, connection: ConnectionRef) -> 
         uri=repo.full_name,
         kind=GITHUB_SCOPE_REPOSITORY,
         scope_external_id=scope_external_id(connection, GITHUB_SCOPE_REPOSITORY),
-        connection_app=connection["app"],
-        connection_external_id=connection["external_id"],
     )

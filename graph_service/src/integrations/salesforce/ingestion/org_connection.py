@@ -11,7 +11,6 @@ from simple_salesforce.exceptions import SalesforceError
 
 from integrations.core.graph_writer import AppConnectionRow
 from integrations.salesforce.client import describe_global, query_all
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceConnectionExtra, SalesforceRestrictionRule
 
 logger = logging.getLogger(__name__)
@@ -81,8 +80,6 @@ def fetch_connection_row(sf: Salesforce) -> AppConnectionRow:
         restriction_rules=fetch_restriction_rules(sf),
     )
     return AppConnectionRow(
-        app=SALESFORCE_APP,
         external_id=org_id,
-        name=SALESFORCE_APP,
         extra=extra.model_dump(),
     )

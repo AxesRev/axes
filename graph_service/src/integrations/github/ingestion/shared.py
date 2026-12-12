@@ -1,4 +1,4 @@
-"""GitHub app constants and client helpers. Graph rows and writers live in ``integrations.core.graph_writer``."""
+"""GitHub client helpers."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ import json
 from github import Auth, GithubIntegration
 
 from integrations.github.settings import get_github_settings
-
-GITHUB_APP = "github"
 
 
 def make_github_integration() -> GithubIntegration:

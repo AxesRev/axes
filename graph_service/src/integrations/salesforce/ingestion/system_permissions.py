@@ -26,7 +26,6 @@ from integrations.salesforce.ingestion.permissions import (
     permission_effect,
     remap_parent_to_profile,
 )
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import build_system_permission_extra
 
 logger = logging.getLogger(__name__)
@@ -60,8 +59,6 @@ def system_permission_scope_rows(connection: ConnectionRef, fields: list[tuple[s
             external_id=system_permission_scope_id(connection, api_name),
             name=label,
             kind=SCOPE_KIND_SYSTEM_PERMISSION,
-            connection_app=connection["app"],
-            connection_external_id=connection["external_id"],
         )
         for api_name, label in fields
     ]
@@ -95,7 +92,6 @@ def build_system_permission_edges(
                 edges.append(
                     PermissionRow(
                         subject_kind="profile",
-                        subject_app=SALESFORCE_APP,
                         subject_external_id=profile_id,
                         target_kind="scope",
                         target_external_id=system_permission_scope_id(connection, api_name),

@@ -7,6 +7,7 @@ and maps it to rows.
 from __future__ import annotations
 
 import logging
+from functools import cached_property
 from typing import Any, Self
 
 from simple_salesforce import Salesforce
@@ -31,7 +32,7 @@ from integrations.salesforce.ingestion.groups import fetch_group_member_rows, fe
 from integrations.salesforce.ingestion.master_detail import fetch_inherits_access_rows
 from integrations.salesforce.ingestion.org_connection import fetch_connection_row
 from integrations.salesforce.ingestion.org_wide_defaults import (
-    build_org_wide_default_edges,
+    build_org_wide_default_grants,
     fetch_internal_sharing_models,
 )
 from integrations.salesforce.ingestion.permissions import fetch_object_permission_grants
@@ -40,7 +41,6 @@ from integrations.salesforce.ingestion.record_access import fetch_record_access
 from integrations.salesforce.ingestion.resources import fetch_object_scope_rows
 from integrations.salesforce.ingestion.roles import fetch_manager_of_rows, fetch_role_group_member_rows
 from integrations.salesforce.ingestion.setup_access import fetch_setup_access
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.ingestion.system_permissions import fetch_system_permissions
 from integrations.salesforce.ingestion.users import fetch_identity_rows
 from integrations.salesforce.models import build_hierarchy_permission_extra
@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 
 class SalesforceIngestion(AppIngestion):
-    app = SALESFORCE_APP
+    app = "salesforce"
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> Self | None:
@@ -64,27 +64,34 @@ class SalesforceIngestion(AppIngestion):
         self.sf = sf
         self.org_id = org_id
         self.scopes_by_name: dict[str, str] = {}
-        self.sharing_models: dict[str, str] = {}
         self._setup_grants: list[PermissionRow] = []
         self._system_grants: list[PermissionRow] = []
 
-    async def connection(self, ctx: IngestionContext) -> AppConnectionRow:
+    @cached_property
+    def sharing_models(self) -> dict[str, str]:
+        """Object -> its internal org-wide default."""
+        return fetch_internal_sharing_models(self.sf, sorted(self.scopes_by_name))
+
+    async def connection(self) -> AppConnectionRow:
         row = fetch_connection_row(self.sf)
         if row["external_id"] != self.org_id:
             logger.warning("salesforce_org_id_mismatch config=%s api=%s", self.org_id, row["external_id"])
         return row
 
     async def identities(self, ctx: IngestionContext) -> list[AppIdentityRow]:
-        return fetch_identity_rows(self.sf, connection=ctx.connection)
+        return fetch_identity_rows(self.sf)
 
     async def groups(self, ctx: IngestionContext) -> list[GroupRow]:
-        return fetch_group_rows(self.sf, connection=ctx.connection)
+        return fetch_group_rows(self.sf)
 
     async def profiles(self, ctx: IngestionContext) -> list[ProfileRow]:
-        return fetch_profile_rows(self.sf, connection=ctx.connection)
+        return fetch_profile_rows(self.sf)
 
     async def scopes(self, ctx: IngestionContext) -> list[ScopeRow]:
-        """Objects, system permissions and setup entities (apps, Apex classes, pages, ...)."""
+        """Objects, system permissions and setup entities (apps, Apex classes, pages, ...).
+
+        The last two come from the same query as their grants, which are kept for ``profile_grants``.
+        """
         objects = fetch_object_scope_rows(self.sf, connection=ctx.connection)
         self.scopes_by_name = {row["name"]: row["external_id"] for row in objects}
         system_scopes, self._system_grants = fetch_system_permissions(self.sf, connection=ctx.connection)
@@ -112,8 +119,7 @@ class SalesforceIngestion(AppIngestion):
 
     async def org_wide_grants(self, ctx: IngestionContext) -> list[OrgWideGrant]:
         """Org-wide defaults: Public Read Only, Read/Write or Full Access on every record of an object."""
-        self.sharing_models = fetch_internal_sharing_models(self.sf, sorted(self.scopes_by_name))
-        return build_org_wide_default_edges(self.sharing_models, scopes_by_name=self.scopes_by_name)
+        return build_org_wide_default_grants(self.sharing_models, scopes_by_name=self.scopes_by_name)
 
     async def inherited_access(self, ctx: IngestionContext) -> list[InheritsAccessRow]:
         """Master-detail children (Controlled by Parent) inherit access from the parent record."""

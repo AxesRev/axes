@@ -54,8 +54,6 @@ def scope_row_from_sobject(
         external_id=scope_external_id(connection, sobject_type),
         name=sobject_type,
         kind=SCOPE_KIND_OBJECT,
-        connection_app=connection["app"],
-        connection_external_id=connection["external_id"],
     )
 
 
@@ -73,8 +71,6 @@ def resource_row_from_record(
         uri=f"{sobject_type}/{record_id}",
         kind=sobject_type,
         scope_external_id=scope_external_id(connection, sobject_type),
-        connection_app=connection["app"],
-        connection_external_id=connection["external_id"],
     )
 
 

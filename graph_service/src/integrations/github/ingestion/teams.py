@@ -11,8 +11,7 @@ from github.NamedUser import NamedUser
 from github.Organization import Organization
 from github.Team import Team
 
-from integrations.core.graph_writer import ConnectionRef, GroupRow, MemberOfRow
-from integrations.github.ingestion.shared import GITHUB_APP
+from integrations.core.graph_writer import GroupRow, MemberOfRow
 
 logger = logging.getLogger(__name__)
 
@@ -42,15 +41,13 @@ def team_record_from_github(team: Team) -> TeamRecord:
     )
 
 
-def group_row_from_record(record: TeamRecord, *, connection: ConnectionRef) -> GroupRow:
+def group_row_from_record(record: TeamRecord) -> GroupRow:
     return GroupRow(
         external_id=str(record.team_id),
         name=record.slug,
         description=record.description or record.name,
         attach_label="add to team",
         extra={},
-        connection_app=connection["app"],
-        connection_external_id=connection["external_id"],
     )
 
 
@@ -73,9 +70,7 @@ def build_subteam_member_of_rows(records: list[TeamRecord]) -> list[MemberOfRow]
             MemberOfRow(
                 member_kind="group",
                 member_external_id=child_external_id,
-                member_app=GITHUB_APP,
                 container_kind="group",
-                container_app=GITHUB_APP,
                 container_external_id=parent_external_id,
             )
         )
@@ -100,9 +95,7 @@ def build_identity_member_of_rows(
                 MemberOfRow(
                     member_kind="identity",
                     member_external_id=member_external_id,
-                    member_app=member_app,
                     container_kind="group",
-                    container_app=GITHUB_APP,
                     container_external_id=group_external_id,
                 )
             )

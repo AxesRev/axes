@@ -19,7 +19,6 @@ from simple_salesforce import Salesforce
 
 from integrations.core.graph_writer import PermissionRow
 from integrations.salesforce.client import query_all, query_muting_permission_set_links
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import build_field_permission_extra, build_object_permission_extra
 
 logger = logging.getLogger(__name__)
@@ -80,7 +79,6 @@ def build_object_permission_edges(
             edges.append(
                 PermissionRow(
                     subject_kind="profile",
-                    subject_app=SALESFORCE_APP,
                     subject_external_id=profile_id,
                     target_kind="scope",
                     target_external_id=scope_external_id,
@@ -121,7 +119,6 @@ def build_field_permission_edges(
         edges.append(
             PermissionRow(
                 subject_kind="profile",
-                subject_app=SALESFORCE_APP,
                 subject_external_id=profile_id,
                 target_kind="scope",
                 target_external_id=scope_id,

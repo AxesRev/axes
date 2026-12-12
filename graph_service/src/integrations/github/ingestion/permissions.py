@@ -11,9 +11,9 @@ from github import GithubException
 from github.MainClass import Github
 from github.Repository import Repository
 
-from integrations.core.graph_writer import ConnectionRef, GroupRow, PermissionRow
+from integrations.core.graph_writer import GroupRow, PermissionRow
 from integrations.core.pipeline import ResourceAccess
-from integrations.github.ingestion.shared import GITHUB_APP, gql_string
+from integrations.github.ingestion.shared import gql_string
 from integrations.github.ingestion.users import fetch_users, identity_row_from_github
 
 logger = logging.getLogger(__name__)
@@ -243,7 +243,6 @@ def fetch_repo_access(
     repos: list[Repository],
     resources_by_uri: dict[str, str],
     *,
-    connection: ConnectionRef,
     org_login: str | None,
     identity_ids_by_login: dict[str, str],
     team_ids_by_slug: dict[str, str],
@@ -275,8 +274,6 @@ def fetch_repo_access(
                     description=team.description or team.name,
                     attach_label="add to team",
                     extra={},
-                    connection_app=connection["app"],
-                    connection_external_id=connection["external_id"],
                 )
             )
 
@@ -306,7 +303,6 @@ def fetch_repo_access(
         edge_rows.append(
             PermissionRow(
                 subject_kind="identity" if grant.subject_kind == "user" else "group",
-                subject_app=GITHUB_APP,
                 subject_external_id=subject_external_id,
                 target_kind="resource",
                 target_external_id=resource_external_id,
@@ -319,7 +315,7 @@ def fetch_repo_access(
     return ResourceAccess(
         grants=edge_rows,
         # Not an org member or team member, so an outside collaborator.
-        identities=[identity_row_from_github(user, connection=connection, external=True) for user in new_users],
+        identities=[identity_row_from_github(user, external=True) for user in new_users],
         groups=new_groups,
     )
 

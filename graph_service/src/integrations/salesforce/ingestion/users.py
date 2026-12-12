@@ -7,9 +7,8 @@ from typing import Any
 
 from simple_salesforce import Salesforce
 
-from integrations.core.graph_writer import AppIdentityRow, ConnectionRef
+from integrations.core.graph_writer import AppIdentityRow
 from integrations.salesforce.client import query_all
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceAppIdentityExtra, SalesforceUserPermissionFlag
 from integrations.salesforce.share_objects import validate_field_name
 from integrations.salesforce.soql import build_active_users_soql, build_user_by_ids_soql
@@ -88,7 +87,6 @@ _EXTERNAL_USER_TYPES = frozenset(
 def identity_row_from_user(
     user: dict[str, Any],
     *,
-    connection: ConnectionRef,
     role_name_by_id: dict[str, str],
     permission_fields: list[tuple[str, str]] | None = None,
     permission_set_licenses: dict[str, list[str]] | None = None,
@@ -103,14 +101,11 @@ def identity_row_from_user(
         permission_set_licenses=(permission_set_licenses or {}).get(str(user["Id"]), []),
     )
     return AppIdentityRow(
-        app=SALESFORCE_APP,
         external_id=str(user["Id"]),
         name=str(user.get("Name") or user.get("Username") or user["Id"]),
         external=str(user.get("UserType") or "") in _EXTERNAL_USER_TYPES,
         email=email_from_user(user),
         extra=extra.model_dump(),
-        connection_app=connection["app"],
-        connection_external_id=connection["external_id"],
     )
 
 
@@ -128,7 +123,6 @@ def _identity_rows(
     sf: Salesforce,
     users: list[dict[str, Any]],
     *,
-    connection: ConnectionRef,
     permission_fields: list[tuple[str, str]],
 ) -> list[AppIdentityRow]:
     role_name_by_id = _role_name_by_id(query_all(sf, _ROLE_SOQL))
@@ -136,7 +130,6 @@ def _identity_rows(
     return [
         identity_row_from_user(
             user,
-            connection=connection,
             role_name_by_id=role_name_by_id,
             permission_fields=permission_fields,
             permission_set_licenses=permission_set_licenses,
@@ -145,17 +138,16 @@ def _identity_rows(
     ]
 
 
-def fetch_identity_rows(sf: Salesforce, *, connection: ConnectionRef) -> list[AppIdentityRow]:
+def fetch_identity_rows(sf: Salesforce) -> list[AppIdentityRow]:
     """Active users."""
     permission_fields = load_user_permission_fields(sf)
     users = query_all(sf, build_active_users_soql(name for name, _label in permission_fields))
-    return _identity_rows(sf, users, connection=connection, permission_fields=permission_fields)
+    return _identity_rows(sf, users, permission_fields=permission_fields)
 
 
 def fetch_identity_rows_for_ids(
     sf: Salesforce,
     *,
-    connection: ConnectionRef,
     user_ids: set[str],
     known_identity_ids: set[str],
 ) -> list[AppIdentityRow]:
@@ -166,6 +158,6 @@ def fetch_identity_rows_for_ids(
 
     permission_fields = load_user_permission_fields(sf)
     users = query_all(sf, build_user_by_ids_soql(missing, (name for name, _label in permission_fields)))
-    rows = _identity_rows(sf, users, connection=connection, permission_fields=permission_fields)
+    rows = _identity_rows(sf, users, permission_fields=permission_fields)
     logger.info("identities_for_ids added=%s", len(rows))
     return rows

@@ -29,7 +29,6 @@ from integrations.salesforce.ingestion.permissions import (
     permission_effect,
     remap_parent_to_profile,
 )
-from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import build_setup_permission_extra
 
 logger = logging.getLogger(__name__)
@@ -100,15 +99,12 @@ def build_setup_access(
                 external_id=scope_id,
                 name=f"{entity_type}: {name}",
                 kind=SCOPE_KIND_SETUP_ENTITY,
-                connection_app=connection["app"],
-                connection_external_id=connection["external_id"],
             ),
         )
         profile_id = str(row["ParentId"])
         edges.append(
             PermissionRow(
                 subject_kind="profile",
-                subject_app=SALESFORCE_APP,
                 subject_external_id=profile_id,
                 target_kind="scope",
                 target_external_id=scope_id,

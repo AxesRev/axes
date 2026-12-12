@@ -24,8 +24,6 @@ def scope_rows_for_connection(connection: ConnectionRef) -> list[ScopeRow]:
             external_id=scope_external_id(connection, type_name),
             name=type_name,
             kind=SCOPE_KIND_OBJECT,
-            connection_app=connection["app"],
-            connection_external_id=connection["external_id"],
         )
         for type_name in _GITHUB_SCOPE_NAMES
     ]

@@ -9,14 +9,13 @@ from github.MainClass import Github
 from github.NamedUser import NamedUser
 from github.Organization import Organization
 
-from integrations.core.graph_writer import AppIdentityRow, ConnectionRef
-from integrations.github.ingestion.shared import GITHUB_APP
+from integrations.core.graph_writer import AppIdentityRow
 from integrations.github.models import GithubIdentityExtra
 
 logger = logging.getLogger(__name__)
 
 
-def identity_row_from_github(user: NamedUser, *, connection: ConnectionRef, external: bool = False) -> AppIdentityRow:
+def identity_row_from_github(user: NamedUser, *, external: bool = False) -> AppIdentityRow:
     """``external``: an outside collaborator, not an org member."""
     extra = GithubIdentityExtra(
         login=user.login,
@@ -27,14 +26,11 @@ def identity_row_from_github(user: NamedUser, *, connection: ConnectionRef, exte
         avatar_url=user.avatar_url,
     )
     return AppIdentityRow(
-        app=GITHUB_APP,
         external_id=str(user.id),
         name=user.login,
         external=external,
         email=None,  # GitHub accounts are not linked to people by email
         extra=extra.model_dump(),
-        connection_app=connection["app"],
-        connection_external_id=connection["external_id"],
     )
 
 
