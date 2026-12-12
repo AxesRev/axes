@@ -31,6 +31,7 @@ def identity_row_from_github(user: NamedUser, *, connection: ConnectionRef, exte
         external_id=str(user.id),
         name=user.login,
         external=external,
+        email=None,  # GitHub accounts are not linked to people by email
         extra=extra.model_dump(),
         connection_app=connection["app"],
         connection_external_id=connection["external_id"],

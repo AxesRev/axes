@@ -123,7 +123,7 @@ def fetch_owned_records_without_share_table(
     return records_by_sobject
 
 
-async def fetch_record_access(
+def fetch_record_access(
     sf: Salesforce,
     *,
     connection: ConnectionRef,
@@ -234,7 +234,7 @@ async def fetch_record_access(
             )
         logger.info("record_names sobject=%s records=%s named=%s", sobject, len(record_ids), len(names))
 
-    identities = await fetch_identity_rows_for_ids(
+    identities = fetch_identity_rows_for_ids(
         sf,
         connection=connection,
         user_ids=referenced_user_ids,

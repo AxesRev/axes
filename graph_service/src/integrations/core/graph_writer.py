@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import defaultdict
 from typing import Literal, TypedDict
 
@@ -18,7 +19,8 @@ logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 500
 
-NodeKind = Literal["identity", "group", "profile", "connection", "scope", "resource"]
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
 SubjectKind = Literal["identity", "group", "profile", "connection"]
 """Who can hold a permission. ``connection`` is everyone in the app (an org-wide grant)."""
 TargetKind = Literal["scope", "resource"]
@@ -85,6 +87,8 @@ class AppIdentityRow(TypedDict):
     name: str
     external: bool
     """An outside user (guest, portal user, outside collaborator): org-wide grants on the AppConnection skip them."""
+    email: str | None
+    """The person's email when the app gives a trustworthy one: it links the account to their Identity."""
     extra: dict[str, object]
     connection_app: str
     connection_external_id: str
@@ -261,6 +265,31 @@ async def merge_app_identities(rows: list[AppIdentityRow]) -> None:
     MERGE (i)-[:BELONGS_TO]->(c)
     """
     await _run_batched_query(query, _with_json_extra(rows))
+
+
+def normalize_email(email: str | None) -> str | None:
+    """Lowercased email, or None when it is missing or not an address."""
+    normalized = (email or "").strip().lower()
+    return normalized if _EMAIL_RE.fullmatch(normalized) else None
+
+
+async def merge_people(rows: list[AppIdentityRow]) -> int:
+    """Link written AppIdentity nodes to the Identity (person) with the same email. Returns how many have one."""
+    linked = [
+        {"app": row["app"], "external_id": row["external_id"], "name": row["name"], "email": email}
+        for row in rows
+        if (email := normalize_email(row["email"]))
+    ]
+    query = """
+    UNWIND $rows AS row
+    MERGE (i:Identity {external_id: row.email})
+    ON CREATE SET i.name = row.name, i.kind = 'human'
+    WITH i, row
+    MATCH (app_i:AppIdentity {app: row.app, external_id: row.external_id})
+    MERGE (i)-[:HAS_PROFILE]->(app_i)
+    """
+    await _run_batched_query(query, linked)
+    return len(linked)
 
 
 async def merge_groups(rows: list[GroupRow]) -> None:

@@ -8,7 +8,6 @@ from typing import Any
 from simple_salesforce import Salesforce
 
 from integrations.core.graph_writer import AppIdentityRow, ConnectionRef
-from integrations.identity_correlation import correlate_app_identities_by_email, correlation_row_from_email
 from integrations.salesforce.client import query_all
 from integrations.salesforce.ingestion.shared import SALESFORCE_APP
 from integrations.salesforce.models import SalesforceAppIdentityExtra, SalesforceUserPermissionFlag
@@ -108,27 +107,11 @@ def identity_row_from_user(
         external_id=str(user["Id"]),
         name=str(user.get("Name") or user.get("Username") or user["Id"]),
         external=str(user.get("UserType") or "") in _EXTERNAL_USER_TYPES,
+        email=email_from_user(user),
         extra=extra.model_dump(),
         connection_app=connection["app"],
         connection_external_id=connection["external_id"],
     )
-
-
-async def _correlate_users(users: list[dict[str, Any]]) -> None:
-    rows = [
-        row
-        for user in users
-        if (
-            row := correlation_row_from_email(
-                app=SALESFORCE_APP,
-                app_identity_external_id=str(user["Id"]),
-                email=email_from_user(user),
-                display_name=str(user.get("Name") or user.get("Username") or user["Id"]),
-            )
-        )
-        is not None
-    ]
-    await correlate_app_identities_by_email(rows)
 
 
 def fetch_permission_set_licenses(sf: Salesforce) -> dict[str, list[str]]:
@@ -141,14 +124,16 @@ def fetch_permission_set_licenses(sf: Salesforce) -> dict[str, list[str]]:
     return {user_id: sorted(labels) for user_id, labels in licenses.items()}
 
 
-async def fetch_identity_rows(sf: Salesforce, *, connection: ConnectionRef) -> list[AppIdentityRow]:
-    """Active users, correlated to people by email."""
-    permission_fields = load_user_permission_fields(sf)
-    users = query_all(sf, build_active_users_soql(name for name, _label in permission_fields))
-    roles = query_all(sf, _ROLE_SOQL)
-    role_name_by_id = _role_name_by_id(roles)
+def _identity_rows(
+    sf: Salesforce,
+    users: list[dict[str, Any]],
+    *,
+    connection: ConnectionRef,
+    permission_fields: list[tuple[str, str]],
+) -> list[AppIdentityRow]:
+    role_name_by_id = _role_name_by_id(query_all(sf, _ROLE_SOQL))
     permission_set_licenses = fetch_permission_set_licenses(sf)
-    rows = [
+    return [
         identity_row_from_user(
             user,
             connection=connection,
@@ -158,11 +143,16 @@ async def fetch_identity_rows(sf: Salesforce, *, connection: ConnectionRef) -> l
         )
         for user in users
     ]
-    await _correlate_users(users)
-    return rows
 
 
-async def fetch_identity_rows_for_ids(
+def fetch_identity_rows(sf: Salesforce, *, connection: ConnectionRef) -> list[AppIdentityRow]:
+    """Active users."""
+    permission_fields = load_user_permission_fields(sf)
+    users = query_all(sf, build_active_users_soql(name for name, _label in permission_fields))
+    return _identity_rows(sf, users, connection=connection, permission_fields=permission_fields)
+
+
+def fetch_identity_rows_for_ids(
     sf: Salesforce,
     *,
     connection: ConnectionRef,
@@ -176,19 +166,6 @@ async def fetch_identity_rows_for_ids(
 
     permission_fields = load_user_permission_fields(sf)
     users = query_all(sf, build_user_by_ids_soql(missing, (name for name, _label in permission_fields)))
-    roles = query_all(sf, _ROLE_SOQL)
-    role_name_by_id = _role_name_by_id(roles)
-    permission_set_licenses = fetch_permission_set_licenses(sf)
-    rows = [
-        identity_row_from_user(
-            user,
-            connection=connection,
-            role_name_by_id=role_name_by_id,
-            permission_fields=permission_fields,
-            permission_set_licenses=permission_set_licenses,
-        )
-        for user in users
-    ]
-    await _correlate_users(users)
+    rows = _identity_rows(sf, users, connection=connection, permission_fields=permission_fields)
     logger.info("identities_for_ids added=%s", len(rows))
     return rows

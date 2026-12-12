@@ -63,7 +63,7 @@ class SalesforceIngestion(AppIngestion):
         return fetch_connection_row(self.sf)
 
     async def identities(self, ctx: IngestionContext) -> list[AppIdentityRow]:
-        return await fetch_identity_rows(self.sf, connection=ctx.connection)
+        return fetch_identity_rows(self.sf, connection=ctx.connection)
 
     async def groups(self, ctx: IngestionContext) -> list[GroupRow]:
         return fetch_group_rows(self.sf, connection=ctx.connection)
@@ -113,7 +113,7 @@ class SalesforceIngestion(AppIngestion):
         """Share rows (manual, sharing rules, teams, ...) and owners of every record."""
         if self.skip_record_access:
             return ResourceAccess()
-        return await fetch_record_access(
+        return fetch_record_access(
             self.sf,
             connection=ctx.connection,
             scopes_by_name=self.scopes_by_name,

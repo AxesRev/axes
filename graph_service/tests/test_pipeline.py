@@ -1,0 +1,58 @@
+"""The generic pipeline, run with a small fake app against a recorded graph."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from integrations.core import graph_writer
+from integrations.core.graph_writer import AppConnectionRow, AppIdentityRow
+from integrations.core.pipeline import AppIngestion, IngestionContext, run_ingestion
+
+
+@pytest.fixture
+def graph_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Every (query, rows) the writer sends, in order."""
+    calls: list[tuple[str, list[dict[str, Any]]]] = []
+
+    async def record(query: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        calls.append((query, params["rows"]))
+        return []
+
+    monkeypatch.setattr(graph_writer, "graph_query", record)
+    return calls
+
+
+class FakeIngestion(AppIngestion):
+    app = "fake"
+
+    async def connection(self, ctx: IngestionContext) -> AppConnectionRow:
+        return AppConnectionRow(app="fake", external_id="org", name="fake", extra={})
+
+    async def identities(self, ctx: IngestionContext) -> list[AppIdentityRow]:
+        return [_identity("u1", email=" Ann@Example.com "), _identity("u2", email=None)]
+
+
+def _identity(external_id: str, *, email: str | None) -> AppIdentityRow:
+    return AppIdentityRow(
+        app="fake",
+        external_id=external_id,
+        name=external_id,
+        external=False,
+        email=email,
+        extra={},
+        connection_app="fake",
+        connection_external_id="org",
+    )
+
+
+@pytest.mark.unit
+async def test_people_are_linked_after_their_accounts_are_written(graph_calls: list[Any]) -> None:
+    await run_ingestion(FakeIngestion(), tenant_id="t", tenant_name="T")
+
+    queries = [query for query, _rows in graph_calls]
+    written = next(i for i, query in enumerate(queries) if "MERGE (i:AppIdentity" in query)
+    linked = next(i for i, query in enumerate(queries) if "HAS_PROFILE" in query)
+    assert written < linked
+    assert [(row["external_id"], row["email"]) for row in graph_calls[linked][1]] == [("u1", "ann@example.com")]

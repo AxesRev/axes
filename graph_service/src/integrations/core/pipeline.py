@@ -42,6 +42,7 @@ from integrations.core.graph_writer import (
     merge_inherits_access,
     merge_manager_of,
     merge_member_of,
+    merge_people,
     merge_permissions,
     merge_profiles,
     merge_resources,
@@ -209,6 +210,13 @@ def manager_grants(app: AppIngestion, grants: list[PermissionRow], ctx: Ingestio
     return derived
 
 
+async def _write_identities(ctx: IngestionContext, rows: list[AppIdentityRow]) -> None:
+    await merge_app_identities(rows)
+    linked = await merge_people(rows)
+    ctx.identity_ids |= {row["external_id"] for row in rows}
+    logger.info("identities written=%s linked_by_email=%s", len(rows), linked)
+
+
 async def run_ingestion(app: AppIngestion, *, tenant_id: str, tenant_name: str) -> IngestionContext:
     """Run every pattern of ``app`` in order and write the graph."""
     ctx = IngestionContext(tenant_id=tenant_id, tenant_name=tenant_name)
@@ -228,8 +236,7 @@ async def run_ingestion(app: AppIngestion, *, tenant_id: str, tenant_name: str) 
     ctx.connection = ConnectionRef(app=connection_row["app"], external_id=connection_row["external_id"])
 
     identities = await app.identities(ctx)
-    await merge_app_identities(identities)
-    ctx.identity_ids |= {row["external_id"] for row in identities}
+    await _write_identities(ctx, identities)
 
     groups = await app.groups(ctx)
     await merge_groups(groups)
@@ -280,8 +287,7 @@ async def run_ingestion(app: AppIngestion, *, tenant_id: str, tenant_name: str) 
     await merge_inherits_access(inherited)
 
     access = await app.resource_access(ctx)
-    await merge_app_identities(access.identities)
-    ctx.identity_ids |= {row["external_id"] for row in access.identities}
+    await _write_identities(ctx, access.identities)
     await merge_groups(access.groups)
     ctx.group_ids |= {row["external_id"] for row in access.groups}
     await merge_resources(access.resources)
