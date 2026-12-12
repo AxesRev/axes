@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, Literal
 
 from common.permissions import (
     ACCESS_ALL_RECORDS,
@@ -67,6 +67,10 @@ ORDER BY target_kind, target.name, permission, subject_kind, subject.name
 """
 
 
+Excess = Literal["", "level", "every_record"]
+"""What the subject of a way gives beyond the request: nothing, a higher permission, or every record of the scope."""
+
+
 @dataclass(frozen=True, slots=True)
 class GrantWay:
     target_kind: str
@@ -84,6 +88,7 @@ class GrantWay:
     """The fields a field-level grant covers."""
     conditional: bool = False
     """Holding it may not give the access: it applies only in activated sessions, or depends on an unknown setting."""
+    excess: Excess = ""
 
 
 def _text(value: Any) -> str:
@@ -236,10 +241,28 @@ class GrantRequirement:
                     "via": way.via,
                     "fields": list(way.fields),
                     "conditional": way.conditional,
+                    "excess": way.excess,
                 }
                 for way in self.ways
             ],
         }
+
+
+def _mark_excess(ways: list[GrantWay], *, app: str, wanted: str, also_given: list[GrantWay]) -> list[GrantWay]:
+    """Mark the ways whose subject gives more than ``wanted``, judged by everything in ``also_given`` it holds: a role
+    with both read and edit on a record is not a read-only way."""
+    higher = set(record_permissions_giving(app, wanted)) - {wanted}
+    given: dict[str, set[str]] = {}
+    for way in also_given:
+        given.setdefault(way.subject_external_id, set()).add(way.permission)
+
+    def excess(way: GrantWay) -> Excess:
+        extra = given.get(way.subject_external_id, set()) & higher
+        if extra & EVERY_RECORD_PERMISSIONS:
+            return "every_record"
+        return "level" if extra else ""
+
+    return [replace(way, excess=excess(way)) for way in ways]
 
 
 def build_grant_requirements(
@@ -259,7 +282,8 @@ def build_grant_requirements(
     (RECORD_ACCESS_REQUIRES_SCOPE_ACCESS) adds one record-level requirement per record; elsewhere a way on the
     record or on its scope is enough, so they form one requirement.
 
-    A way that gives more than was asked counts too: a higher level on the record, or every record of the scope.
+    A way that gives more than was asked is kept, marked with its excess: it tells who already has the access, but
+    is not offered like the others (see ``_offered_ways``).
     """
     record_permissions = record_permissions_giving(app, permission)
 
@@ -279,20 +303,24 @@ def build_grant_requirements(
     ]
 
     def record_ways(target_ids: list[str]) -> list[GrantWay]:
-        return [way for way in ways_for(target_ids) if way.permission in record_permissions] + all_records
+        on_record = [way for way in ways_for(target_ids) if way.permission in record_permissions]
+        marked = _mark_excess(on_record, app=app, wanted=permission, also_given=on_record + all_records)
+        if permission in EVERY_RECORD_PERMISSIONS:
+            return marked + all_records
+        return marked + [replace(way, excess="every_record") for way in all_records]
 
     def scope_requirements() -> list[GrantRequirement]:
-        whole = [
-            way
-            for way in scope_ways
-            if way.access_type not in (ACCESS_ALL_RECORDS, ACCESS_FIELD)
-            and way.permission == object_permission_for(permission)
-        ]
-        fields = [
-            way
-            for way in scope_ways
-            if way.access_type == ACCESS_FIELD and way.permission == field_permission_for(permission)
-        ]
+        def ways_giving(wanted: str, pool: list[GrantWay]) -> list[GrantWay]:
+            exact = [way for way in pool if way.permission == wanted]
+            return _mark_excess(exact, app=app, wanted=wanted, also_given=pool)
+
+        whole = ways_giving(
+            object_permission_for(permission),
+            [way for way in scope_ways if way.access_type not in (ACCESS_ALL_RECORDS, ACCESS_FIELD)],
+        )
+        fields = ways_giving(
+            field_permission_for(permission), [way for way in scope_ways if way.access_type == ACCESS_FIELD]
+        )
         level = next((way.access_type for way in whole if way.access_type), ACCESS_OBJECT)
         requirements = [GrantRequirement("scope", scope_name, [scope_external_id], permission, level, whole)]
         if fields:
@@ -304,7 +332,14 @@ def build_grant_requirements(
     if app not in RECORD_ACCESS_REQUIRES_SCOPE_ACCESS:
         if not resources:
             return [
-                GrantRequirement("scope", scope_name, [scope_external_id], permission, ACCESS_ALL_RECORDS, all_records)
+                GrantRequirement(
+                    "scope",
+                    scope_name,
+                    [scope_external_id],
+                    permission,
+                    ACCESS_ALL_RECORDS,
+                    _mark_excess(all_records, app=app, wanted=permission, also_given=all_records),
+                )
             ]
         resource_ids = [rid for rid, _ in resources]
         name = ", ".join(rname for _, rname in resources)
@@ -356,12 +391,24 @@ def _requirement_label(req: dict[str, Any]) -> str:
     return f"{req['permission']} on {req['target_kind']} {req['target_name']} ({ids}), {level} level"
 
 
+def _offered_ways(req: dict[str, Any], held: set[str]) -> list[dict[str, Any]]:
+    """The ways to show the agent: those that give just the request, and those the requester already holds.
+
+    A higher permission is offered only when nothing gives just the request. A way that opens every record is never
+    offered, unless that is the request.
+    """
+    ways = req.get("ways") or []
+    wanted = "" if any(not way["excess"] for way in ways) else "level"
+    return [way for way in ways if way["excess"] == wanted or way["subject_external_id"] in held]
+
+
 def _format_way(way: dict[str, Any], held: set[str]) -> str:
     perm = f"{way['permission']} ({way['extra_note']})" if way.get("extra_note") else way["permission"]
     via = f" [{way['via']}]" if way.get("via") else ""
     holds = way["subject_external_id"] in held
     already = " [REQUESTER ALREADY HOLDS THIS]" if holds else ""
-    return f'    - {way["attach"]} "{way["subject_name"]}" ({way["subject_external_id"]}), {perm}{via}{already}'
+    more = " [GIVES MORE THAN REQUESTED]" if way["excess"] else ""
+    return f'    - {way["attach"]} "{way["subject_name"]}" ({way["subject_external_id"]}), {perm}{via}{more}{already}'
 
 
 def format_requested_access(requirements: list[dict[str, Any]]) -> str:
@@ -392,16 +439,16 @@ def format_grant_requirements(requirements: list[dict[str, Any]], held: set[str]
         )
     lines.append("Pick the most fitting existing way over creating new grant edges.")
     lines.append(
-        "Some ways give more than was requested: a higher permission, or every record of the type (view_all, "
-        "modify_all). Of the ways that fit, pick the one that gives the least extra access."
+        "A way marked GIVES MORE THAN REQUESTED is listed only because no way gives just the request, or because the "
+        "requester already holds it. Pick the one that gives the least extra access."
     )
     for index, req in enumerate(requirements, start=1):
-        ways = req.get("ways") or []
+        ways = _offered_ways(req, held)
         status = " [ALREADY MET: the requester holds one of these ways]" if _held_ways(req, held) else ""
         prefix = f"Requirement {index} of {len(requirements)}: " if len(requirements) > 1 else "Requirement: "
         lines.append(f"{prefix}{_requirement_label(req)}{status}")
         if not ways:
-            lines.append("    (no existing way: no profile or group holds this permission on this target)")
+            lines.append("    (no existing way gives this permission without opening every record)")
         lines += [_format_way(way, held) for way in ways]
     return "\n".join(lines) + "\n\n"
 
